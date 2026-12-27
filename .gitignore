@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+*/node_modules/
+.pnp
+.pnp.js
+
+# Environment
+.env
+.env.*
+!.env.example
+!*/.env.example
+.dev.vars
+.dev.vars.*
+server/.env
+client/.env
+
+# Builds & caches
+client/dist/
+dist/
+build/
+.wrangler/
+
+# Local MongoDB dev data, database dumps, uploads & logs
+server/.mongo-data/
+backups/
+cloudflare/d1/seed-from-mongo.sql
+server/uploads/*
+!server/uploads/.gitkeep
+*.sqlite
+*.db
+*.log
+npm-debug.log*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
