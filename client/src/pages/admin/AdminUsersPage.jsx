@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Search, Eye, ShieldBan, ShieldCheck, X } from 'lucide-react';
+import { Search, Eye, ShieldBan, ShieldCheck, Sparkles, X } from 'lucide-react';
 import AdminLayout from '../../components/layout/AdminLayout';
 import StatusBadge from '../../components/common/StatusBadge';
 import adminApi from '../../api/adminAxios';
@@ -12,17 +12,24 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [kycFilter, setKycFilter] = useState('all');
+  const [accountTypeFilter, setAccountTypeFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [detailData, setDetailData] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [targetOverrideInput, setTargetOverrideInput] = useState('');
   const [savingEligibility, setSavingEligibility] = useState(false);
+  const [savingSpecialId, setSavingSpecialId] = useState(null);
 
   const loadUsers = async () => {
     setLoading(true);
     try {
       const { data } = await adminApi.get('/users', {
-        params: { search, status: statusFilter, kycStatus: kycFilter },
+        params: {
+          search,
+          status: statusFilter,
+          kycStatus: kycFilter,
+          accountType: accountTypeFilter,
+        },
       });
       setUsers(data.users || []);
     } catch (err) {
@@ -34,7 +41,7 @@ export default function AdminUsersPage() {
 
   useEffect(() => {
     loadUsers();
-  }, [statusFilter, kycFilter]);
+  }, [statusFilter, kycFilter, accountTypeFilter]);
 
   const openUserDetail = async (userId) => {
     setLoadingDetail(true);
@@ -64,6 +71,24 @@ export default function AdminUsersPage() {
       }
     } catch (err) {
       showToast(extractApiError(err, 'Failed to update status.'), 'error');
+    }
+  };
+
+  const handleToggleSpecialAccount = async (user) => {
+    setSavingSpecialId(user._id);
+    try {
+      const { data } = await adminApi.patch(`/users/${user._id}/special-account`, {
+        isSpecialAccount: !user.isSpecialAccount,
+      });
+      showToast(data.message, 'success');
+      await loadUsers();
+      if (detailData?.user?._id === user._id) {
+        await openUserDetail(user._id);
+      }
+    } catch (err) {
+      showToast(extractApiError(err, 'Failed to update Special Account access.'), 'error');
+    } finally {
+      setSavingSpecialId(null);
     }
   };
 
@@ -114,7 +139,17 @@ export default function AdminUsersPage() {
           </button>
         </form>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <select
+            value={accountTypeFilter}
+            onChange={(e) => setAccountTypeFilter(e.target.value)}
+            className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none"
+          >
+            <option value="all">All Accounts</option>
+            <option value="special">Special Accounts</option>
+            <option value="normal">Normal Accounts</option>
+          </select>
+
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -171,7 +206,14 @@ export default function AdminUsersPage() {
                 users.map((u) => (
                   <tr key={u._id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
-                      <p className="font-bold text-slate-900">{u.fullName}</p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-bold text-slate-900">{u.fullName}</p>
+                        {u.isSpecialAccount && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold uppercase">
+                            <Sparkles className="w-2.5 h-2.5" /> Special
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500">+91 {u.mobileNumber}</p>
                     </td>
                     <td className="px-4 py-3 font-extrabold text-emerald-700">
@@ -194,6 +236,19 @@ export default function AdminUsersPage() {
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 font-bold text-slate-700"
                       >
                         <Eye className="w-3.5 h-3.5" /> Inspect
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingSpecialId === u._id}
+                        onClick={() => handleToggleSpecialAccount(u)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-50 ${
+                          u.isSpecialAccount
+                            ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {u.isSpecialAccount ? 'Special ✓' : 'Make Special'}
                       </button>
                       <button
                         type="button"
@@ -229,9 +284,16 @@ export default function AdminUsersPage() {
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">
-                  {loadingDetail ? 'Loading Profile...' : detailData.user.fullName}
-                </h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    {loadingDetail ? 'Loading Profile...' : detailData.user.fullName}
+                  </h3>
+                  {!loadingDetail && detailData?.user?.isSpecialAccount && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold uppercase">
+                      <Sparkles className="w-3 h-3" /> Special Account
+                    </span>
+                  )}
+                </div>
                 {!loadingDetail && (
                   <p className="text-xs text-slate-500">
                     +91 {detailData.user.mobileNumber} · Joined {formatDate(detailData.user.createdAt)}
@@ -274,6 +336,45 @@ export default function AdminUsersPage() {
                       {formatINR(detailData.user.totalEarnings)}
                     </p>
                   </div>
+                </div>
+
+                {/* Special Account Admin Privilege Card */}
+                <div
+                  className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    detailData.user.isSpecialAccount
+                      ? 'bg-amber-50/90 border-amber-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <p className="font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-amber-600" />
+                      <span>
+                        Account Mode:{' '}
+                        {detailData.user.isSpecialAccount ? 'Special Account (Exempt)' : 'Normal Account'}
+                      </span>
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                      Special Accounts do not need any deposit, plan purchase, or 5-referral wait. They earn
+                      ₹15 per verified referral deposit and can withdraw once withdrawable balance reaches ₹200.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSpecialId === detailData.user._id}
+                    onClick={() => handleToggleSpecialAccount(detailData.user)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 disabled:opacity-50 ${
+                      detailData.user.isSpecialAccount
+                        ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                        : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                    }`}
+                  >
+                    {savingSpecialId === detailData.user._id
+                      ? 'Updating...'
+                      : detailData.user.isSpecialAccount
+                        ? 'Revert to Normal'
+                        : 'Enable Special Account'}
+                  </button>
                 </div>
 
                 {/* KYC & Referral Info */}

@@ -112,9 +112,16 @@ export default function HomePage() {
               <p className="text-sm sm:text-base font-extrabold truncate">
                 Hello, {user?.fullName || user?.mobileNumber}
               </p>
-              <p className="text-[11px] font-medium text-emerald-200/90 truncate">
-                +91 {user?.mobileNumber} · PropVault Portfolio
-              </p>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <p className="text-[11px] font-medium text-emerald-200/90 truncate">
+                  +91 {user?.mobileNumber} · PropVault Portfolio
+                </p>
+                {user?.isSpecialAccount && (
+                  <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full bg-amber-300/25 border border-amber-300/40 text-amber-200 text-[10px] font-extrabold uppercase">
+                    Special
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 

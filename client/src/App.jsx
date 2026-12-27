@@ -27,7 +27,6 @@ const BankAccountsPage = lazy(lazyWithRetry(routeImports['/account/bank']));
 const SecurityPage = lazy(lazyWithRetry(routeImports['/account/security']));
 const SupportChatPage = lazy(lazyWithRetry(routeImports['/support']));
 
-const AdminLoginPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminLoginPage')));
 const AdminDashboardPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminDashboardPage')));
 const AdminUsersPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminUsersPage')));
 const AdminBanksPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminBanksPage')));
@@ -37,6 +36,9 @@ const AdminRechargesPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminR
 const AdminWithdrawalsPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminWithdrawalsPage')));
 const AdminSupportPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminSupportPage')));
 const AdminReferralsPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminReferralsPage')));
+const AdminUserReferralsPage = lazy(
+  lazyWithRetry(() => import('./pages/admin/AdminUserReferralsPage'))
+);
 const AdminKycPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminKycPage')));
 const AdminScratchCardsPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminScratchCardsPage')));
 const AdminNotificationsPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminNotificationsPage')));
@@ -87,8 +89,8 @@ function AppRoutes() {
             <Route path="/investments" element={<InvestmentsPage />} />
           </Route>
 
-          {/* Public Admin Auth Route */}
-          <Route path="/admin/login" element={<AdminLoginPage />} />
+          {/* Unified Login Redirect (Admin Login merged into /login) */}
+          <Route path="/admin/login" element={<Navigate to="/login" replace />} />
 
           {/* Protected Role-Based Admin Panel Routes */}
           <Route element={<AdminRoute />}>
@@ -101,6 +103,7 @@ function AppRoutes() {
             <Route path="/admin/withdrawals" element={<AdminWithdrawalsPage />} />
             <Route path="/admin/support" element={<AdminSupportPage />} />
             <Route path="/admin/referrals" element={<AdminReferralsPage />} />
+            <Route path="/admin/user-referrals" element={<AdminUserReferralsPage />} />
             <Route path="/admin/kyc" element={<AdminKycPage />} />
             <Route path="/admin/scratch-cards" element={<AdminScratchCardsPage />} />
             <Route path="/admin/notifications" element={<AdminNotificationsPage />} />

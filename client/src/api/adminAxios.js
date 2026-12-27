@@ -1,6 +1,8 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ||
+  'https://oqgrlcbetyyljlrdnjgo.supabase.co/functions/v1/api';
 
 const adminApi = axios.create({
   baseURL: `${API_BASE_URL}/admin`,
@@ -22,7 +24,7 @@ adminApi.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401 || error.response?.status === 403) {
-      if (window.location.pathname !== '/admin/login') {
+      if (window.location.pathname !== '/login') {
         localStorage.removeItem('pv_admin_token');
         window.dispatchEvent(new CustomEvent('pv:admin_unauthorized'));
       }

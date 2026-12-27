@@ -19,7 +19,7 @@ export default function AdminRoute() {
   }
 
   if (!admin || admin.role !== 'admin') {
-    return <Navigate to="/admin/login" state={{ from: location }} replace />;
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   return (

@@ -1,39 +1,28 @@
 # PropVault Realty — Property Investment Platform
 
-Full-stack mobile-first Property Investment Web Platform built with **React + Vite + Tailwind CSS + React Router + Lucide Icons** on the frontend and **Node.js + Express + MongoDB (Mongoose) + JWT + bcryptjs + Razorpay** on the backend.
+Full-stack mobile-first Property Investment Platform powered by **React + Vite + Tailwind CSS + React Query (Vercel)** on the frontend and **Supabase (PostgreSQL + Row-Level Security + Atomic SQL RPCs + Edge Functions + Supabase Storage) + Razorpay** on the backend.
+
+## Architecture
+- **Frontend (`client/`)**: React, Vite, Tailwind CSS, React Router, TanStack Query, Lucide Icons, Recharts.
+- **Backend (`supabase/functions/api/`)**: Modular Supabase Edge Function (`Hono`) serving investor and administrator REST APIs backed by Postgres 17 atomic `rpc_*` financial functions and Supabase Storage buckets (`property-assets`, `chat-images`, `withdrawal-proofs`).
+- **Database (`supabase/migrations/`)**: PostgreSQL schema with normalized ledger tables (`users`, `properties`, `property_plans`, `investments`, `bank_accounts`, `withdrawals`, `recharge_orders`, `deposits`, `transactions`, `bonus_ledger`, `referrals`, `commissions`, `scratch_cards`, `announcements`, `user_notifications`, `chat_conversations`, `chat_messages`, `platform_configs`, `admin_audit_logs`).
 
 ## Features
-- **Authentication**: Mobile number + password login/registration, 4–6 digit Security Recovery PIN for password reset (no email/OTP required), bcrypt hashing, JWT sessions.
-- **Home & Property Plans**: Wallet balance card with privacy toggle, featured plans, category filters, pre-investment detail inspection, and configured daily yield settlement.
-- **Razorpay Wallet Recharge**: Server-side order creation (`POST /api/recharge/create-order`), Checkout popup, constant-time HMAC-SHA256 signature verification (`POST /api/recharge/verify`), and atomic duplicate-payment protection.
-- **Withdrawals & Bank/KYC**: Bank account & IFSC validation, KYC document submission, atomic balance deduction, and payout history.
-- **Scratch Cards & Team Referrals**: Interactive HTML5 canvas scratch cards (`welcome`, `daily_checkin`, `investment_milestone`) and 3-level referral network tracking (`L1: 10%`, `L2: 5%`, `L3: 2%`).
+- **Unified Authentication**: Mobile number + password sign-in (`/login`) automatically routing investors to `/` and administrators to `/admin`, plus 4–6 digit Security Recovery PIN password reset.
+- **Property Plans & Investments**: Curated plans (`Basic` to `Signature`) with end-of-cycle return settlement.
+- **Razorpay Wallet Recharge**: 2% fee + 18% GST gross-up so net bank settlement equals recharged credit, verified server-side via HMAC-SHA256 before crediting wallets.
+- **Locked Bank Accounts & Manual Withdrawals**: Immutable saved bank accounts, referral target & Special Account eligibility evaluation, and 2-step manual payout tracking (`Approved – Awaiting Manual Payment` → `Paid – Transfer Completed` with UTR & proof upload).
+- **Referral & Scratch Cards**: Deposit-qualified flat ₹15 referral commission, Admin User Referrals leaderboard, and 10-day scratch card reward schedule.
 
-## Local Setup
+## Local Frontend Development
+```bash
+npm --prefix client install
+npm --prefix client run dev
+```
 
-1. **Ensure Local MongoDB is running** on `127.0.0.1:27017` (uses database `propertyinvest`, leaving all other existing local databases untouched).
-   - If MongoDB Windows Service is stopped, start it as Administrator: `net start MongoDB`
-   - Or run a dedicated local `mongod` instance pointing to `server/.mongo-data`.
-2. **Configure `server/.env`**:
-   ```env
-   PORT=5000
-   MONGODB_URI=mongodb://127.0.0.1:27017/propertyinvest
-   JWT_SECRET=your_strong_secret
-   CLIENT_ORIGIN=http://localhost:5173
-   RAZORPAY_KEY_ID=rzp_test_xxxxxxxxxxxx
-   RAZORPAY_KEY_SECRET=your_razorpay_key_secret
-   ```
-3. **Install dependencies**:
-   ```bash
-   npm run install:all
-   ```
-4. **Run locally** (in two terminals):
-   ```bash
-   npm run dev:server
-   npm run dev:client
-   ```
-   Frontend runs on `http://localhost:5173` and proxies `/api` to `http://localhost:5000`.
-
-## Vercel Deployment
-- **Backend (`server/`)**: Configured via `server/vercel.json` and `server/api/index.js` using a cached Mongoose connection (`server/src/config/db.js`). Set environment variables in Vercel Project Settings (`MONGODB_URI`, `JWT_SECRET`, `CLIENT_ORIGIN`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`).
-- **Frontend (`client/`)**: Configured via `client/vercel.json` SPA rewrites. Set `VITE_API_BASE_URL` to your deployed backend `/api` URL.
+## Vercel Production Deployment
+- Root [`vercel.json`](vercel.json) and [`client/vercel.json`](client/vercel.json) are configured for GitHub auto-deploys (`npm --prefix client run build` → `client/dist`).
+- Configure Supabase Edge Function secrets in **Supabase Dashboard → Edge Functions → Secrets**:
+  - `JWT_SECRET`
+  - `RAZORPAY_KEY_ID`
+  - `RAZORPAY_KEY_SECRET`

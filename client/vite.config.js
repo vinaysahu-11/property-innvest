@@ -15,27 +15,11 @@ export default defineConfig({
           'query-vendor': ['@tanstack/react-query', 'axios'],
           'icons-vendor': ['lucide-react'],
           'charts-vendor': ['recharts'],
-          'realtime-vendor': ['socket.io-client'],
         },
       },
     },
   },
   server: {
     port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true,
-      },
-      '/uploads': {
-        target: 'http://localhost:5000',
-        changeOrigin: true,
-      },
-      '/socket.io': {
-        target: 'http://localhost:5000',
-        ws: true,
-        changeOrigin: true,
-      },
-    },
   },
 });

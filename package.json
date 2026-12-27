@@ -2,12 +2,13 @@
   "name": "property-invest-platform",
   "version": "1.0.0",
   "private": true,
-  "description": "Full-stack Property Investment Platform with React, Vite, Tailwind, Express, MongoDB, and Razorpay",
+  "description": "Full-stack Property Investment Platform built with React, Vite, Tailwind CSS, Vercel, Supabase PostgreSQL, Supabase Edge Functions, and Razorpay",
   "scripts": {
-    "install:all": "npm --prefix server install && npm --prefix client install",
-    "dev:server": "npm --prefix server run dev",
+    "install:client": "npm --prefix client install",
+    "dev": "npm --prefix client run dev",
     "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
     "build:client": "npm --prefix client run build",
-    "test:server": "npm --prefix server test"
+    "test": "node --test tests/*.test.mjs client/tests/*.test.mjs"
   }
 }

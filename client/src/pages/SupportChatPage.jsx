@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
 import {
   ArrowLeft,
   MessageCircle,
@@ -24,7 +23,7 @@ export default function SupportChatPage() {
   const [selectedId, setSelectedId] = useState(null);
   const [activeConv, setActiveConv] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [adminOnline, setAdminOnline] = useState(false);
+  const [adminOnline, setAdminOnline] = useState(true);
 
   const [text, setText] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -35,91 +34,57 @@ export default function SupportChatPage() {
   const [newMessage, setNewMessage] = useState('');
   const [creating, setCreating] = useState(false);
 
-  const socketRef = useRef(null);
+  const selectedIdRef = useRef(selectedId);
   const bottomRef = useRef(null);
 
-  const loadConversations = async (preserveId = null) => {
+  const loadConversations = async (preserveId = null, silent = false) => {
     try {
       const { data } = await api.get('/chat/conversations');
       const list = data.conversations || [];
       setConversations(list);
-      setAdminOnline(Boolean(data.presence?.adminOnline));
-      if (!preserveId && list.length > 0 && !selectedId) {
+      setAdminOnline(data.presence?.adminOnline ?? true);
+      if (!preserveId && list.length > 0 && !selectedIdRef.current) {
         setSelectedId(list[0]._id);
       }
     } catch (err) {
-      showToast(extractApiError(err, 'Unable to load support conversations.'), 'error');
+      if (!silent) {
+        showToast(extractApiError(err, 'Unable to load support conversations.'), 'error');
+      }
     }
   };
 
-  const loadMessages = async (convId) => {
+  const loadMessages = async (convId, silent = false) => {
     if (!convId) return;
     try {
       const { data } = await api.get(`/chat/conversations/${convId}/messages`);
       setActiveConv(data.conversation);
       setMessages(data.messages || []);
-      setAdminOnline(Boolean(data.presence?.adminOnline));
+      setAdminOnline(data.presence?.adminOnline ?? true);
       setConversations((prev) =>
         prev.map((c) => (c._id === convId ? { ...c, unreadByUser: 0 } : c))
       );
-      socketRef.current?.emit('chat:join', { conversationId: convId });
-      socketRef.current?.emit('chat:read', { conversationId: convId });
     } catch (err) {
-      showToast(extractApiError(err, 'Failed to load messages.'), 'error');
+      if (!silent) {
+        showToast(extractApiError(err, 'Failed to load messages.'), 'error');
+      }
     }
   };
 
   useEffect(() => {
     loadConversations();
-    const token = localStorage.getItem('pv_token');
-    if (!token) return;
-
-    const socket = io('/', { auth: { token }, transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
-
-    socket.on('presence:update', (presence) => {
-      setAdminOnline(Boolean(presence?.adminOnline));
-    });
-
-    socket.on('chat:message', ({ conversation, message }) => {
-      setConversations((prev) => {
-        const filtered = prev.filter((c) => c._id !== conversation._id);
-        return [conversation, ...filtered];
-      });
-      setMessages((prev) => {
-        if (prev.some((m) => m._id === message._id)) return prev;
-        if (conversation._id !== selectedIdRef.current) return prev;
-        return [...prev, message];
-      });
-      if (conversation._id === selectedIdRef.current && message.senderRole === 'admin') {
-        socket.emit('chat:read', { conversationId: conversation._id });
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadConversations(selectedIdRef.current, true);
+      if (selectedIdRef.current) {
+        loadMessages(selectedIdRef.current, true);
       }
-    });
-
-    socket.on('chat:conversation_updated', ({ conversation }) => {
-      setConversations((prev) => {
-        const exists = prev.some((c) => c._id === conversation._id);
-        if (!exists) return [conversation, ...prev];
-        return prev.map((c) => (c._id === conversation._id ? conversation : c));
-      });
-    });
-
-    socket.on('chat:status', ({ conversation }) => {
-      setConversations((prev) =>
-        prev.map((c) => (c._id === conversation._id ? conversation : c))
-      );
-      if (conversation._id === selectedIdRef.current) {
-        setActiveConv(conversation);
-      }
-    });
+    }, 3500);
 
     return () => {
-      socket.disconnect();
-      socketRef.current = null;
+      clearInterval(timer);
     };
   }, []);
 
-  const selectedIdRef = useRef(selectedId);
   useEffect(() => {
     selectedIdRef.current = selectedId;
     if (selectedId) {

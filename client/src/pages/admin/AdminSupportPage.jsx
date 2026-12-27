@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
 import {
   Search,
   Send,
@@ -31,24 +30,32 @@ export default function AdminSupportPage() {
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
 
-  const socketRef = useRef(null);
   const selectedIdRef = useRef(selectedId);
+  const filterStatusRef = useRef(filterStatus);
+  const searchRef = useRef(search);
   const bottomRef = useRef(null);
 
-  const loadConversations = async () => {
+  useEffect(() => {
+    filterStatusRef.current = filterStatus;
+    searchRef.current = search;
+  }, [filterStatus, search]);
+
+  const loadConversations = async (silent = false) => {
     try {
       const { data } = await adminApi.get('/chat/conversations', {
-        params: { status: filterStatus, search },
+        params: { status: filterStatusRef.current, search: searchRef.current },
       });
       setConversations(data.conversations || []);
       setTotalUnread(data.totalUnread || 0);
       setOnlineUserIds(data.presence?.onlineUserIds || []);
     } catch (err) {
-      showToast(extractApiError(err, 'Failed to fetch support inbox.'), 'error');
+      if (!silent) {
+        showToast(extractApiError(err, 'Failed to fetch support inbox.'), 'error');
+      }
     }
   };
 
-  const loadThread = async (convId) => {
+  const loadThread = async (convId, silent = false) => {
     if (!convId) return;
     try {
       const { data } = await adminApi.get(`/chat/conversations/${convId}/messages`);
@@ -58,62 +65,29 @@ export default function AdminSupportPage() {
       setConversations((prev) =>
         prev.map((c) => (c._id === convId ? { ...c, unreadByAdmin: 0 } : c))
       );
-      socketRef.current?.emit('chat:join', { conversationId: convId });
-      socketRef.current?.emit('chat:read', { conversationId: convId });
     } catch (err) {
-      showToast(extractApiError(err, 'Unable to load conversation messages.'), 'error');
+      if (!silent) {
+        showToast(extractApiError(err, 'Unable to load conversation messages.'), 'error');
+      }
     }
   };
 
   useEffect(() => {
+    filterStatusRef.current = filterStatus;
     loadConversations();
   }, [filterStatus]);
 
   useEffect(() => {
-    const token = localStorage.getItem('pv_admin_token');
-    if (!token) return;
-
-    const socket = io('/', { auth: { token }, transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
-
-    socket.on('presence:update', (presence) => {
-      setOnlineUserIds(presence?.onlineUserIds || []);
-    });
-
-    socket.on('chat:message', ({ conversation, message }) => {
-      setConversations((prev) => {
-        const existing = prev.find((c) => c._id === conversation._id);
-        const merged = existing
-          ? { ...existing, ...conversation, userId: existing.userId || conversation.userId }
-          : conversation;
-        return [merged, ...prev.filter((c) => c._id !== conversation._id)];
-      });
-      setMessages((prev) => {
-        if (prev.some((m) => m._id === message._id)) return prev;
-        if (conversation._id !== selectedIdRef.current) return prev;
-        return [...prev, message];
-      });
-      if (conversation._id === selectedIdRef.current && message.senderRole === 'user') {
-        socket.emit('chat:read', { conversationId: conversation._id });
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadConversations(true);
+      if (selectedIdRef.current) {
+        loadThread(selectedIdRef.current, true);
       }
-    });
-
-    socket.on('chat:conversation_updated', () => {
-      loadConversations();
-    });
-
-    socket.on('chat:status', ({ conversation }) => {
-      setConversations((prev) =>
-        prev.map((c) => (c._id === conversation._id ? { ...c, status: conversation.status } : c))
-      );
-      if (conversation._id === selectedIdRef.current) {
-        setActiveConv((prev) => (prev ? { ...prev, status: conversation.status } : prev));
-      }
-    });
+    }, 3500);
 
     return () => {
-      socket.disconnect();
-      socketRef.current = null;
+      clearInterval(timer);
     };
   }, []);
 
@@ -286,7 +260,7 @@ export default function AdminSupportPage() {
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs text-slate-400">
               <MessageSquare className="w-10 h-10 text-emerald-600 mb-2" />
               <p className="font-bold text-slate-700">Select a conversation from the inbox</p>
-              <p className="mt-1">Real-time Socket.IO replies, images, and ticket resolution ready.</p>
+              <p className="mt-1">Live support replies, images, and ticket resolution ready.</p>
             </div>
           ) : (
             <>

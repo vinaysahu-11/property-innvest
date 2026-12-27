@@ -71,10 +71,17 @@ export default function TeamPage() {
         {/* Commission Earned Hero Card matching Screenshot 3 */}
         <div className="bg-white rounded-[26px] shadow-card border border-emerald-100 p-5 sm:p-6 flex items-center justify-between gap-4">
           <div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold tracking-wider text-emerald-800 uppercase">
-              <Zap className="w-3.5 h-3.5 text-emerald-600 fill-emerald-600" />
-              <span>Commission Earned</span>
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold tracking-wider text-emerald-800 uppercase">
+                <Zap className="w-3.5 h-3.5 text-emerald-600 fill-emerald-600" />
+                <span>Commission Earned</span>
+              </span>
+              {(referral?.isSpecialAccount || referral?.eligibility?.isSpecialAccount) && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-extrabold tracking-wider text-amber-800 uppercase">
+                  Special Account
+                </span>
+              )}
+            </div>
             <p className="mt-2.5 text-3xl sm:text-4xl font-extrabold text-slate-900">
               {formatINR(referral?.totalEarned || 0)}
             </p>
@@ -85,9 +92,11 @@ export default function TeamPage() {
                   : formatINR(referral?.flatCommissionAmount ?? 15)}
               </span>
               <span className="text-xs font-medium text-slate-500 leading-tight">
-                {referral?.commissionMode === 'percentage'
-                  ? 'on qualifying plan investments · Unlimited referrals'
-                  : 'per verified referral deposit · Unlimited referrals'}
+                {referral?.isSpecialAccount || referral?.eligibility?.isSpecialAccount
+                  ? 'per verified referral deposit · Direct withdrawal once balance crosses ₹200'
+                  : referral?.commissionMode === 'percentage'
+                    ? 'on qualifying plan investments · Unlimited referrals'
+                    : 'per verified referral deposit · Unlimited referrals'}
               </span>
             </div>
           </div>
@@ -349,10 +358,18 @@ export default function TeamPage() {
               </div>
             )}
 
-            {referral?.disclosure && (
-              <p className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-400 leading-relaxed">
-                {referral.disclosure}
+            {referral?.isSpecialAccount || referral?.eligibility?.isSpecialAccount ? (
+              <p className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-amber-800 font-medium leading-relaxed">
+                Special Account active: No deposit, plan tenure, or 5-referral gate applies. Earn{' '}
+                {formatINR(referral?.flatCommissionAmount ?? 15)} per verified referral deposit and withdraw
+                directly once your balance crosses {formatINR(referral?.eligibility?.minWithdrawal ?? 200)}.
               </p>
+            ) : (
+              referral?.disclosure && (
+                <p className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-400 leading-relaxed">
+                  {referral.disclosure}
+                </p>
+              )
             )}
           </div>
         </section>

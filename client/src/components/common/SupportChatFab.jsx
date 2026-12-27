@@ -1,59 +1,23 @@
-import { memo, useEffect, useState } from 'react';
+import { memo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import api from '../../api/axios';
 import { prefetchRoute } from '../../utils/prefetch';
 
 export default memo(function SupportChatFab() {
   const location = useLocation();
-  const queryClient = useQueryClient();
-  const [liveIncrement, setLiveIncrement] = useState(0);
 
-  const { data } = useQuery({
+  const { data: unread = 0 } = useQuery({
     queryKey: ['chat-unread'],
     queryFn: () => api.get('/chat/conversations').then((r) => r.data.unreadCount || 0),
-    staleTime: 30_000,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     enabled: Boolean(localStorage.getItem('pv_token')) && location.pathname !== '/support',
   });
 
-  useEffect(() => {
-    setLiveIncrement(0);
-  }, [data]);
-
-  // Lazy-load socket.io-client only after idle so initial bundle & LCP stay lightweight
-  useEffect(() => {
-    const token = localStorage.getItem('pv_token');
-    if (!token) return undefined;
-
-    let socket = null;
-    let cancelled = false;
-
-    const timer = setTimeout(async () => {
-      try {
-        const { io } = await import('socket.io-client');
-        if (cancelled) return;
-        socket = io('/', { auth: { token }, transports: ['websocket', 'polling'] });
-        socket.on('chat:conversation_updated', ({ message }) => {
-          if (message?.senderRole === 'admin') {
-            setLiveIncrement((n) => n + 1);
-            queryClient.invalidateQueries({ queryKey: ['chat-unread'] });
-          }
-        });
-      } catch {
-        // ignore background socket load error
-      }
-    }, 900);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      socket?.disconnect();
-    };
-  }, [queryClient]);
-
   if (location.pathname === '/support') return null;
-  const unread = (data || 0) + liveIncrement;
 
   return (
     <Link

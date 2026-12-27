@@ -35,7 +35,24 @@ export function maskMobile(mobile = '') {
 }
 
 export function extractApiError(err, fallback = 'Something went wrong. Please try again.') {
-  return err?.response?.data?.message || err?.message || fallback;
+  const serverMessage = err?.response?.data?.message;
+  if (
+    typeof serverMessage === 'string' &&
+    serverMessage.trim() &&
+    !/request failed with status code|axioserror|econnrefused|etimedout/i.test(serverMessage)
+  ) {
+    return serverMessage.trim();
+  }
+  if (!err?.response) {
+    return 'Unable to connect right now. Please check your internet connection and try again.';
+  }
+  if (err.response.status === 401) {
+    return fallback;
+  }
+  if (err.response.status >= 500) {
+    return 'We are experiencing a temporary issue. Please try again in a moment.';
+  }
+  return fallback;
 }
 
 export function calculateRechargeFees(baseAmount, feePercent = 2, gstPercent = 18) {

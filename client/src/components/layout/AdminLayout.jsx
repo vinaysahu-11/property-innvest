@@ -19,6 +19,7 @@ import {
   Shield,
   MessageSquare,
   WalletCards,
+  UserPlus,
 } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -33,6 +34,7 @@ const NAV_ITEMS = [
   { to: '/admin/withdrawals', label: 'Withdrawals', icon: Landmark },
   { to: '/admin/support', label: 'Live Support', icon: MessageSquare },
   { to: '/admin/referrals', label: 'Referrals', icon: Share2 },
+  { to: '/admin/user-referrals', label: 'User Referrals', icon: UserPlus },
   { to: '/admin/kyc', label: 'KYC Reviews', icon: ShieldCheck },
   { to: '/admin/scratch-cards', label: 'Scratch Cards', icon: Ticket },
   { to: '/admin/notifications', label: 'Notifications', icon: Bell },
@@ -111,8 +113,8 @@ export default function AdminLayout({ title, subtitle, actions, children }) {
 
   const handleLogout = () => {
     adminLogout();
-    showToast('Administrator signed out.', 'info');
-    navigate('/admin/login', { replace: true });
+    showToast('Signed out successfully.', 'info');
+    navigate('/login', { replace: true });
   };
 
   return (

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Building2, Lock, Phone, ArrowRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
+import { useAdminAuth } from '../context/AdminAuthContext';
 import { useToast } from '../context/ToastContext';
 import { extractApiError } from '../utils/format';
 
@@ -13,7 +14,8 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const { loginSuccess } = useAuth();
+  const { loginSuccess, logout } = useAuth();
+  const { adminLoginSuccess, adminLogout } = useAdminAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -22,15 +24,39 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    setSubmitting(true);
 
+    const cleanMobile = mobileNumber.replace(/\D/g, '');
+    if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const { data } = await api.post('/auth/login', { mobileNumber, password });
-      loginSuccess(data.token, data.user);
-      showToast('Welcome back to PropVault Realty!', 'success');
-      navigate(from, { replace: true });
+      const { data } = await api.post('/auth/login', { mobileNumber: cleanMobile, password });
+      if (data?.user?.role === 'admin' || data?.admin?.role === 'admin') {
+        logout();
+        adminLoginSuccess(data.token, data.admin || data.user);
+        showToast('Welcome back!', 'success');
+        navigate(from.startsWith('/admin') ? from : '/admin', { replace: true });
+      } else {
+        adminLogout();
+        loginSuccess(data.token, data.user);
+        showToast('Welcome back to PropVault Realty!', 'success');
+        navigate(from.startsWith('/admin') ? '/' : from, { replace: true });
+      }
     } catch (err) {
-      setError(extractApiError(err, 'Invalid mobile number or password.'));
+      setError(
+        extractApiError(
+          err,
+          'Incorrect mobile number or password. Please double-check your details and try again.'
+        )
+      );
     } finally {
       setSubmitting(false);
     }
@@ -136,14 +162,11 @@ export default function LoginPage() {
             </Link>
           </div>
 
-          <div className="mt-4 flex items-center justify-between text-[11px] font-medium text-slate-400">
+          <div className="mt-4 flex items-center justify-center text-[11px] font-medium text-slate-400">
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>JWT Protected Session</span>
+              <span>Encrypted &amp; Protected Session</span>
             </span>
-            <Link to="/admin/login" className="font-bold text-slate-500 hover:text-emerald-700">
-              Admin Console →
-            </Link>
           </div>
         </div>
       </div>

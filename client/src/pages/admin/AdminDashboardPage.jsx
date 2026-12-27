@@ -72,7 +72,7 @@ export default function AdminDashboardPage() {
   return (
     <AdminLayout
       title="Executive Dashboard"
-      subtitle="Real-time metrics and cashflow analytics sourced directly from MongoDB"
+      subtitle="Real-time platform metrics and verified cashflow analytics"
       actions={
         <button
           type="button"

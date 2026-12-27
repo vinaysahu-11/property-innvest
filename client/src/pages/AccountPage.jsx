@@ -73,10 +73,15 @@ export default function AccountPage() {
           </div>
 
           <p className="text-base font-extrabold text-slate-900">{user?.fullName}</p>
-          <div className="mt-1 inline-flex items-center gap-2">
+          <div className="mt-1 inline-flex items-center gap-2 flex-wrap justify-center">
             <span className="px-3 py-1 rounded-full bg-surface-soft border border-emerald-100 text-xs font-bold text-slate-700">
               {user?.maskedMobile || `+91 ${user?.mobileNumber}`}
             </span>
+            {user?.isSpecialAccount && (
+              <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-extrabold text-amber-800">
+                Special Account
+              </span>
+            )}
           </div>
 
           {/* 2-Column Balance Summary */}
