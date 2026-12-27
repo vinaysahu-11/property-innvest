@@ -52,3 +52,34 @@ export async function uploadPublicAsset(params: {
     mimeType: mime,
   };
 }
+
+export async function deleteStorageObjectsByUrls(urls: string[]) {
+  const byBucket = new Map<string, string[]>();
+  for (const rawUrl of urls || []) {
+    const match = String(rawUrl || '').match(/\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/);
+    if (!match) continue;
+    const bucket = match[1];
+    const key = decodeURIComponent(match[2]);
+    if (!bucket || !key) continue;
+    const arr = byBucket.get(bucket) || [];
+    arr.push(key);
+    byBucket.set(bucket, arr);
+  }
+  const sb = getSupabaseAdmin();
+  for (const [bucket, keys] of byBucket.entries()) {
+    if (keys.length > 0) {
+      await sb.storage.from(bucket).remove(keys).catch(() => {});
+    }
+  }
+}
+
+export async function clearStorageBuckets(buckets: Array<'chat-images' | 'withdrawal-proofs'>) {
+  const sb = getSupabaseAdmin();
+  for (const bucket of buckets) {
+    const { data: items } = await sb.storage.from(bucket).list('', { limit: 1000 });
+    const names = (items || []).map((item: any) => item.name).filter(Boolean);
+    if (names.length > 0) {
+      await sb.storage.from(bucket).remove(names).catch(() => {});
+    }
+  }
+}

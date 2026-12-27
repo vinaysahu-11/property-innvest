@@ -14,7 +14,11 @@ import {
 } from '../lib/auth.ts';
 import { computeWithdrawalEligibility, getPlatformRules } from '../lib/eligibility.ts';
 import { fetchRazorpayOrderPayments, getRazorpayCredentials } from '../lib/razorpay.ts';
-import { uploadPublicAsset } from '../lib/storage.ts';
+import {
+  clearStorageBuckets,
+  deleteStorageObjectsByUrls,
+  uploadPublicAsset,
+} from '../lib/storage.ts';
 import {
   STATUS_LABELS,
   serializeAdmin,
@@ -2693,6 +2697,223 @@ export function registerAdminRoutes(app: Hono) {
         'Content-Disposition': `attachment; filename="propvault_${type}_report.csv"`,
         'Access-Control-Allow-Origin': '*',
       },
+    });
+  });
+
+  // ---------------- ADMIN USER & DATA CLEANUP ----------------
+  app.delete('/admin/users/:id', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const userId = parseNumericId(c.req.param('id'));
+    if (!userId) return c.json({ success: false, message: 'User account not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const password = String(body.password || '');
+    if (!password || !comparePasswordSync(password, auth.admin.password_hash)) {
+      return c.json({ success: false, message: 'Incorrect administrator password.' }, 401);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: target } = await sb.from('users').select('*').eq('id', userId).maybeSingle();
+    if (!target) return c.json({ success: false, message: 'User account not found.' }, 404);
+    if (target.role === 'admin') {
+      return c.json({ success: false, message: 'Administrator accounts cannot be deleted.' }, 403);
+    }
+
+    const [{ data: convRows }, { data: wdProofs }, { data: userInvs }] = await Promise.all([
+      sb.from('chat_conversations').select('id').eq('user_id', userId),
+      sb.from('withdrawals').select('payment_proof_url').eq('user_id', userId),
+      sb.from('investments').select('plan_id').eq('user_id', userId),
+    ]);
+
+    const convIds = (convRows || []).map((r) => Number(r.id)).filter(Boolean);
+    let chatImgs: string[] = [];
+    if (convIds.length > 0) {
+      const { data: msgsWithImg } = await sb
+        .from('chat_messages')
+        .select('image_url')
+        .in('conversation_id', convIds)
+        .neq('image_url', '');
+      chatImgs = (msgsWithImg || []).map((m) => m.image_url).filter(Boolean);
+    }
+    const proofUrls = (wdProofs || []).map((w) => w.payment_proof_url).filter(Boolean);
+    await deleteStorageObjectsByUrls([...chatImgs, ...proofUrls]);
+
+    const mustDelete = async (promise: PromiseLike<{ error: any }>, label: string) => {
+      const { error } = await promise;
+      if (error) {
+        throw new Error(`Could not clear ${label}: ${error.message || 'database constraint error'}`);
+      }
+    };
+
+    try {
+      if (convIds.length > 0) {
+        await mustDelete(sb.from('chat_messages').delete().in('conversation_id', convIds), 'chat messages');
+      }
+      await mustDelete(sb.from('chat_messages').delete().eq('sender_id', userId), 'user chat messages');
+      await mustDelete(sb.from('chat_conversations').delete().eq('user_id', userId), 'chat conversations');
+      await mustDelete(sb.from('user_notifications').delete().eq('target_user_id', userId), 'notifications');
+      await mustDelete(sb.from('bonus_ledger').delete().eq('user_id', userId), 'bonus ledger');
+      await mustDelete(
+        sb.from('commissions').delete().or(`beneficiary_user_id.eq.${userId},source_user_id.eq.${userId}`),
+        'commissions'
+      );
+      await mustDelete(
+        sb.from('referral_commissions').delete().or(`beneficiary_user_id.eq.${userId},source_user_id.eq.${userId}`),
+        'referral commissions'
+      );
+      await mustDelete(
+        sb.from('referrals').delete().or(`referrer_id.eq.${userId},referred_user_id.eq.${userId}`),
+        'referrals'
+      );
+      await mustDelete(sb.from('scratch_cards').delete().eq('user_id', userId), 'scratch cards');
+      await mustDelete(sb.from('withdrawals').delete().eq('user_id', userId), 'withdrawals');
+      await mustDelete(sb.from('bank_accounts').delete().eq('user_id', userId), 'bank accounts');
+      await mustDelete(sb.from('deposits').delete().eq('user_id', userId), 'deposits');
+      await mustDelete(sb.from('recharge_orders').delete().eq('user_id', userId), 'recharge orders');
+
+      const planCounts = new Map<number, number>();
+      for (const inv of userInvs || []) {
+        const pid = Number(inv.plan_id);
+        if (pid) planCounts.set(pid, (planCounts.get(pid) || 0) + 1);
+      }
+      if (planCounts.size > 0) {
+        const { data: plans } = await sb
+          .from('property_plans')
+          .select('id, units_sold')
+          .in('id', Array.from(planCounts.keys()));
+        for (const p of plans || []) {
+          const dec = planCounts.get(Number(p.id)) || 0;
+          await sb
+            .from('property_plans')
+            .update({ units_sold: Math.max(0, Number(p.units_sold || 0) - dec) })
+            .eq('id', p.id);
+        }
+      }
+
+      await mustDelete(sb.from('investments').delete().eq('user_id', userId), 'investments');
+      await mustDelete(sb.from('transactions').delete().eq('user_id', userId), 'transactions');
+
+      const { data: downlines } = await sb
+        .from('users')
+        .select('id, referred_by, referral_path')
+        .or(`referred_by.eq.${userId},referral_path.cs.{${userId}}`);
+      for (const dl of downlines || []) {
+        const nextPath = Array.isArray(dl.referral_path)
+          ? dl.referral_path.map(Number).filter((x) => x !== userId)
+          : [];
+        await sb
+          .from('users')
+          .update({
+            referred_by: Number(dl.referred_by) === userId ? null : dl.referred_by,
+            referral_path: nextPath,
+          })
+          .eq('id', dl.id);
+      }
+
+      await mustDelete(sb.from('users').delete().eq('id', userId).neq('role', 'admin'), 'user account');
+    } catch (err: any) {
+      return c.json({ success: false, message: err?.message || 'Failed to delete user cleanly.' }, 500);
+    }
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'USER_DELETED',
+      targetType: 'User',
+      targetId: userId,
+      summary: `Deleted user ${target.full_name} (+91 ${target.mobile_number}) and all associated records`,
+      req: c.req.raw,
+    });
+
+    return c.json({
+      success: true,
+      message: `Deleted ${target.full_name} (+91 ${target.mobile_number}) and all associated transactions.`,
+    });
+  });
+
+  app.post('/admin/settings/reset-user-data', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+
+    const body = await c.req.json().catch(() => ({}));
+    const confirmationText = String(body.confirmationText || '').trim();
+    const password = String(body.password || '');
+
+    if (confirmationText !== 'DELETE ALL USER DATA') {
+      return c.json(
+        { success: false, message: 'Type DELETE ALL USER DATA exactly to confirm reset.' },
+        400
+      );
+    }
+    if (!password || !comparePasswordSync(password, auth.admin.password_hash)) {
+      return c.json({ success: false, message: 'Incorrect administrator password.' }, 401);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { count: deletedUsersCount } = await sb
+      .from('users')
+      .select('id', { count: 'exact', head: true })
+      .neq('role', 'admin');
+
+    const mustClear = async (promise: PromiseLike<{ error: any }>, label: string) => {
+      const { error } = await promise;
+      if (error) {
+        throw new Error(`Could not clear ${label}: ${error.message || 'database constraint error'}`);
+      }
+    };
+
+    try {
+      await mustClear(sb.from('chat_messages').delete().gt('id', 0), 'chat messages');
+      await mustClear(sb.from('chat_conversations').delete().gt('id', 0), 'chat conversations');
+      await mustClear(sb.from('user_notifications').delete().gt('id', 0), 'notifications');
+      await mustClear(sb.from('admin_audit_logs').delete().gt('id', 0), 'audit logs');
+      await mustClear(sb.from('bonus_ledger').delete().gt('id', 0), 'bonus ledger');
+      await mustClear(sb.from('commissions').delete().gt('id', 0), 'commissions');
+      await mustClear(sb.from('referral_commissions').delete().gt('id', 0), 'referral commissions');
+      await mustClear(sb.from('referrals').delete().gt('id', 0), 'referrals');
+      await mustClear(sb.from('scratch_cards').delete().gt('id', 0), 'scratch cards');
+      await mustClear(sb.from('withdrawals').delete().gt('id', 0), 'withdrawals');
+      await mustClear(sb.from('bank_accounts').delete().gt('id', 0), 'bank accounts');
+      await mustClear(sb.from('deposits').delete().gt('id', 0), 'deposits');
+      await mustClear(sb.from('recharge_orders').delete().gt('id', 0), 'recharge orders');
+      await mustClear(sb.from('investments').delete().gt('id', 0), 'investments');
+      await mustClear(sb.from('transactions').delete().gt('id', 0), 'transactions');
+      await mustClear(sb.from('users').delete().neq('role', 'admin'), 'user accounts');
+
+      await mustClear(
+        sb
+          .from('users')
+          .update({
+            wallet_balance: 0,
+            bonus_balance: 0,
+            cleared_commission_balance: 0,
+            pending_commission_balance: 0,
+            successful_referrals_count: 0,
+            total_deposited: 0,
+            total_withdrawn: 0,
+            total_invested: 0,
+            total_earnings: 0,
+            total_referral_commission: 0,
+          })
+          .eq('role', 'admin'),
+        'admin counters'
+      );
+
+      await mustClear(sb.from('property_plans').update({ units_sold: 0 }).gt('id', 0), 'plan unit counters');
+      await mustClear(
+        sb.from('platform_configs').update({ withdrawal_counter: 0 }).eq('key', 'default'),
+        'withdrawal counter'
+      );
+
+      await clearStorageBuckets(['chat-images', 'withdrawal-proofs']);
+    } catch (err: any) {
+      return c.json({ success: false, message: err?.message || 'Reset failed midway.' }, 500);
+    }
+
+    return c.json({
+      success: true,
+      message: `All user accounts (${Number(deletedUsersCount || 0)}), transactions, investments, withdrawals, chats, and storage proofs have been cleared.`,
+      deletedUsers: Number(deletedUsersCount || 0),
     });
   });
 }

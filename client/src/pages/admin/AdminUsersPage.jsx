@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Search, Eye, ShieldBan, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Search, Eye, ShieldBan, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import AdminLayout from '../../components/layout/AdminLayout';
 import StatusBadge from '../../components/common/StatusBadge';
 import adminApi from '../../api/adminAxios';
@@ -19,6 +19,9 @@ export default function AdminUsersPage() {
   const [targetOverrideInput, setTargetOverrideInput] = useState('');
   const [savingEligibility, setSavingEligibility] = useState(false);
   const [savingSpecialId, setSavingSpecialId] = useState(null);
+  const [deleteTargetUser, setDeleteTargetUser] = useState(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingUser, setDeletingUser] = useState(false);
 
   const loadUsers = async () => {
     setLoading(true);
@@ -104,6 +107,28 @@ export default function AdminUsersPage() {
       showToast(extractApiError(err, 'Failed to update withdrawal eligibility target.'), 'error');
     } finally {
       setSavingEligibility(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async (e) => {
+    e.preventDefault();
+    if (!deleteTargetUser) return;
+    setDeletingUser(true);
+    try {
+      const { data } = await adminApi.delete(`/users/${deleteTargetUser._id}`, {
+        data: { password: deletePassword },
+      });
+      showToast(data.message, 'success');
+      if (detailData?.user?._id === deleteTargetUser._id) {
+        setDetailData(null);
+      }
+      setDeleteTargetUser(null);
+      setDeletePassword('');
+      await loadUsers();
+    } catch (err) {
+      showToast(extractApiError(err, 'Failed to delete user.'), 'error');
+    } finally {
+      setDeletingUser(false);
     }
   };
 
@@ -268,6 +293,16 @@ export default function AdminUsersPage() {
                             <ShieldBan className="w-3.5 h-3.5" /> Suspend
                           </>
                         )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteTargetUser(u);
+                          setDeletePassword('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 text-white hover:bg-rose-700 font-bold"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
                       </button>
                     </td>
                   </tr>
@@ -488,6 +523,64 @@ export default function AdminUsersPage() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Modal */}
+      {deleteTargetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <form
+            onSubmit={handleConfirmDeleteUser}
+            className="bg-white rounded-3xl border border-rose-200 shadow-2xl w-full max-w-md p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-rose-950">Delete Investor Account</h3>
+                <p className="text-slate-600 mt-1">
+                  Permanently remove <span className="font-bold text-slate-900">{deleteTargetUser.fullName}</span>{' '}
+                  (+91 {deleteTargetUser.mobileNumber}) and all linked investments, transactions, bank accounts,
+                  withdrawals, referrals, and chats?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetUser(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Administrator Password</label>
+              <input
+                type="password"
+                required
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                placeholder="Enter Admin password to confirm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-900"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetUser(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deletingUser || !deletePassword}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-extrabold inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingUser ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </AdminLayout>
