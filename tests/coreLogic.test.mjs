@@ -9,6 +9,7 @@ import {
   isValidMobileNumber,
   maskMobileNumber,
   resolveDailyScheduleTiers,
+  resolveUserRechargeRules,
   buildDailyScheduleState,
 } from '../supabase/functions/api/lib/pureLogic.mjs';
 
@@ -133,4 +134,36 @@ test('10-day scratch card schedule keeps rewards hidden until scratched and awar
   const day10ScratchedToday = buildDailyScheduleState(migratedFromLegacy, day10UnscratchedCards, true);
   assert.equal(day10ScratchedToday.days[9].status, 'scratched');
   assert.equal(day10ScratchedToday.days[9].rewardAmount, 20);
+});
+
+test('resolveUserRechargeRules unlocks ₹1/unlimited deposits exclusively for 9770850156', () => {
+  const ownerRules = resolveUserRechargeRules(
+    { mobile_number: '9770850156', unrestricted_deposit: true, custom_min_deposit: 1 },
+    250
+  );
+  assert.equal(ownerRules.isUnrestrictedDeposit, true);
+  assert.equal(ownerRules.minAmount, 1);
+  assert.equal(ownerRules.maxAmount, null);
+  assert.equal(ownerRules.quickAmounts[0], 1);
+
+  const r1 = calculateRechargeFees(1);
+  assert.equal(r1.amount, 1);
+  assert.ok(r1.payablePaise >= 100);
+  assert.ok(r1.netSettlementAmount >= 1);
+
+  const normalUserRules = resolveUserRechargeRules(
+    { mobile_number: '9876543210', unrestricted_deposit: false },
+    250
+  );
+  assert.equal(normalUserRules.isUnrestrictedDeposit, false);
+  assert.equal(normalUserRules.minAmount, 250);
+  assert.equal(normalUserRules.maxAmount, 500000);
+
+  const spoofedUserRules = resolveUserRechargeRules(
+    { mobile_number: '9876543210', unrestricted_deposit: true, custom_min_deposit: 1 },
+    250
+  );
+  assert.equal(spoofedUserRules.isUnrestrictedDeposit, false);
+  assert.equal(spoofedUserRules.minAmount, 250);
+  assert.equal(spoofedUserRules.maxAmount, 500000);
 });

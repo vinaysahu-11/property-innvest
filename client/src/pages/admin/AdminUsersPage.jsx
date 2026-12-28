@@ -238,6 +238,11 @@ export default function AdminUsersPage() {
                             <Sparkles className="w-2.5 h-2.5" /> Special
                           </span>
                         )}
+                        {u.unrestrictedDeposit && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase">
+                            ₹1+ Unlimited
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-500">+91 {u.mobileNumber}</p>
                     </td>
@@ -326,6 +331,11 @@ export default function AdminUsersPage() {
                   {!loadingDetail && detailData?.user?.isSpecialAccount && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold uppercase">
                       <Sparkles className="w-3 h-3" /> Special Account
+                    </span>
+                  )}
+                  {!loadingDetail && detailData?.user?.unrestrictedDeposit && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase">
+                      ₹1+ Unlimited Deposit
                     </span>
                   )}
                 </div>

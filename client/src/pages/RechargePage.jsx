@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ShieldCheck, Zap, AlertCircle, CreditCard } from 'lucide-react';
 import AppShell from '../components/layout/AppShell';
@@ -15,13 +15,24 @@ export default function RechargePage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
 
-  const [amount, setAmount] = useState('250');
+  const [amount, setAmount] = useState(() => (user?.unrestrictedDeposit ? '1' : '250'));
+  const [hasEditedAmount, setHasEditedAmount] = useState(false);
   const [processing, setProcessing] = useState(false);
 
   const { data: config = null } = useQuery({
-    queryKey: ['recharge-config'],
+    queryKey: ['recharge-config', user?._id || ''],
     queryFn: () => api.get('/recharge/config').then((r) => r.data),
   });
+
+  const isUnrestricted = Boolean(config?.rules?.IS_UNRESTRICTED ?? user?.unrestrictedDeposit);
+  const minDeposit = config?.rules?.MIN_AMOUNT ?? (isUnrestricted ? 1 : 250);
+  const maxDeposit = isUnrestricted ? null : (config?.rules?.MAX_AMOUNT ?? 500000);
+
+  useEffect(() => {
+    if (!hasEditedAmount) {
+      setAmount(String(minDeposit));
+    }
+  }, [minDeposit, hasEditedAmount]);
 
   const { data: historyData } = useQuery({
     queryKey: ['recharge-history'],
@@ -60,11 +71,16 @@ export default function RechargePage() {
   const handleRecharge = async (e) => {
     e.preventDefault();
     const numericAmount = Number(amount);
-    const min = config?.rules?.MIN_AMOUNT || 250;
-    const max = config?.rules?.MAX_AMOUNT || 500000;
+    const min = minDeposit;
+    const max = maxDeposit;
 
-    if (!Number.isFinite(numericAmount) || numericAmount < min || numericAmount > max) {
-      showToast(`Minimum deposit is ₹${min.toLocaleString('en-IN')}. Enter between ₹${min} and ₹${max.toLocaleString('en-IN')}.`, 'error');
+    if (!Number.isFinite(numericAmount) || numericAmount < min || (max !== null && numericAmount > max)) {
+      showToast(
+        max === null
+          ? `Minimum deposit is ₹${min.toLocaleString('en-IN')}.`
+          : `Minimum deposit is ₹${min.toLocaleString('en-IN')}. Enter between ₹${min} and ₹${max.toLocaleString('en-IN')}.`,
+        'error'
+      );
       return;
     }
 
@@ -130,8 +146,9 @@ export default function RechargePage() {
     }
   };
 
-  const minDeposit = config?.rules?.MIN_AMOUNT || 250;
-  const quickAmounts = config?.rules?.QUICK_AMOUNTS || [250, 399, 599, 999, 1999, 4999];
+  const quickAmounts =
+    config?.rules?.QUICK_AMOUNTS ||
+    (isUnrestricted ? [1, 10, 50, 100, 500, 1999] : [250, 399, 599, 999, 1999, 4999]);
   const feePercent = config?.rules?.FEE_PERCENT ?? 2;
   const gstOnFeePercent = config?.rules?.GST_ON_FEE_PERCENT ?? 18;
   const parsedAmount = Math.max(0, Math.round(Number(amount) || 0));
@@ -190,23 +207,36 @@ export default function RechargePage() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-              Enter Recharge Amount (Min ₹{minDeposit})
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Enter Recharge Amount (Min ₹{minDeposit}
+                {isUnrestricted ? ' · Unlimited' : ''})
+              </label>
+              {isUnrestricted && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase">
+                  No Limit Mode
+                </span>
+              )}
+            </div>
             <div className="relative flex items-center">
               <span className="absolute left-4 text-2xl font-extrabold text-emerald-800">₹</span>
               <input
                 type="number"
                 min={minDeposit}
-                max={config?.rules?.MAX_AMOUNT || 500000}
+                {...(maxDeposit !== null ? { max: maxDeposit } : {})}
                 required
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  setHasEditedAmount(true);
+                  setAmount(e.target.value);
+                }}
                 className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-surface-soft border border-emerald-200 focus:border-brand-700 outline-none text-2xl font-extrabold text-slate-900"
               />
             </div>
             <p className="mt-1.5 text-[11px] font-semibold text-emerald-700">
-              Minimum verified Razorpay deposit: {formatINR(minDeposit)} · Credited strictly after server verification.
+              {isUnrestricted
+                ? 'Authorized unrestricted account: Deposit any amount starting from ₹1 with no platform cap · Credited strictly after server verification.'
+                : `Minimum verified Razorpay deposit: ${formatINR(minDeposit)} · Credited strictly after server verification.`}
             </p>
           </div>
 
@@ -215,7 +245,10 @@ export default function RechargePage() {
               <button
                 key={val}
                 type="button"
-                onClick={() => setAmount(String(val))}
+                onClick={() => {
+                  setHasEditedAmount(true);
+                  setAmount(String(val));
+                }}
                 className={`py-2.5 rounded-xl text-xs font-extrabold border transition-all ${
                   Number(amount) === val
                     ? 'btn-primary-gradient text-white border-transparent shadow-sm'

@@ -1,5 +1,7 @@
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+export const OWNER_UNRESTRICTED_MOBILE = '9770850156';
+
 export const BUSINESS_RULES = {
   RECHARGE: {
     MIN_AMOUNT: 250,
@@ -67,6 +69,36 @@ export function maskMobileNumber(mobile = '') {
   const m = String(mobile || '');
   if (m.length < 7) return m;
   return `+91 ${m.slice(0, 3)}****${m.slice(-3)}`;
+}
+
+export function resolveUserRechargeRules(user, platformMinDeposit = BUSINESS_RULES.RECHARGE.MIN_AMOUNT) {
+  const parsedPlatformMin = Number(platformMinDeposit);
+  const normalizedPlatformMin =
+    Number.isFinite(parsedPlatformMin) && parsedPlatformMin > 0
+      ? Math.max(1, Math.round(parsedPlatformMin))
+      : BUSINESS_RULES.RECHARGE.MIN_AMOUNT;
+
+  const mobile = normalizeMobileNumber(user?.mobile_number ?? user?.mobileNumber ?? '');
+  const dbAllowed = user?.unrestricted_deposit ?? user?.unrestrictedDeposit;
+  const isOwnerAccount = mobile === OWNER_UNRESTRICTED_MOBILE && dbAllowed === true;
+
+  if (isOwnerAccount) {
+    const customMin = Number(user?.custom_min_deposit ?? user?.customMinDeposit ?? 1);
+    const minAmount = Number.isFinite(customMin) && customMin >= 1 ? Math.round(customMin) : 1;
+    return {
+      isUnrestrictedDeposit: true,
+      minAmount,
+      maxAmount: null,
+      quickAmounts: [1, 10, 50, 100, 500, 1999],
+    };
+  }
+
+  return {
+    isUnrestrictedDeposit: false,
+    minAmount: normalizedPlatformMin,
+    maxAmount: BUSINESS_RULES.RECHARGE.MAX_AMOUNT,
+    quickAmounts: [...BUSINESS_RULES.RECHARGE.QUICK_AMOUNTS],
+  };
 }
 
 export function maskAccountNumber(acc = '') {

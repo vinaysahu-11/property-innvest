@@ -127,7 +127,9 @@ export default function WalletPage() {
               className="btn-primary-gradient text-white font-extrabold text-sm py-3 rounded-2xl inline-flex items-center justify-center gap-2 shadow-sm"
             >
               <Plus className="w-4 h-4" />
-              <span>Recharge (Min ₹250)</span>
+              <span>
+                Recharge (Min ₹{wallet?.minDepositAmount ?? (user?.unrestrictedDeposit ? 1 : 250)})
+              </span>
             </button>
             <button
               type="button"

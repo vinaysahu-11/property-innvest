@@ -67,6 +67,14 @@ export function serializeUser(row: Record<string, any>) {
     isSpecialAccount: Boolean(row.is_special_account),
     specialAccountEnabledAt: row.special_account_enabled_at || null,
     specialAccountNote: row.special_account_note || '',
+    unrestrictedDeposit:
+      Boolean(row.unrestricted_deposit) && String(row.mobile_number || '') === '9770850156',
+    customMinDeposit:
+      String(row.mobile_number || '') === '9770850156' &&
+      row.custom_min_deposit !== null &&
+      row.custom_min_deposit !== undefined
+        ? Number(row.custom_min_deposit)
+        : null,
     lastScratchCardDate: row.last_scratch_card_date || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,

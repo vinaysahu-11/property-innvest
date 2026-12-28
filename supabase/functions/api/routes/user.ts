@@ -5,6 +5,7 @@ import {
   calculateRechargeFees,
   maskAccountNumber,
   resolveDailyScheduleTiers,
+  resolveUserRechargeRules,
   buildDailyScheduleState,
   verifyRazorpaySignature,
 } from '../lib/pureLogic.mjs';
@@ -454,7 +455,7 @@ export function registerUserRoutes(app: Hono) {
     const sb = getSupabaseAdmin();
     const userId = Number(activeUser.id);
 
-    const [activeInvRes, pendingWdRes, txRes, bonusRes, depRes, eligibility] = await Promise.all([
+    const [activeInvRes, pendingWdRes, txRes, bonusRes, depRes, rules] = await Promise.all([
       sb
         .from('investments')
         .select('id', { count: 'exact', head: true })
@@ -483,8 +484,10 @@ export function registerUserRoutes(app: Hono) {
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
         .limit(20),
-      computeWithdrawalEligibility(activeUser),
+      getPlatformRules(),
     ]);
+    const eligibility = await computeWithdrawalEligibility(activeUser, rules);
+    const rechargeLimits = resolveUserRechargeRules(activeUser, rules.minDepositAmount);
 
     const pendingWithdrawalAmount = (pendingWdRes.data || []).reduce(
       (sum, row) => sum + Number(row.amount || 0),
@@ -504,6 +507,9 @@ export function registerUserRoutes(app: Hono) {
         hasCompletedFirstPlan: eligibility.hasCompletedFirstPlan,
         referralTargetActive: eligibility.referralTargetActive,
         isSpecialAccount: Boolean(eligibility.isSpecialAccount),
+        minDepositAmount: rechargeLimits.minAmount,
+        maxDepositAmount: rechargeLimits.maxAmount,
+        isUnrestrictedDeposit: rechargeLimits.isUnrestrictedDeposit,
         flatCommissionAmount: eligibility.flatCommissionAmount,
         commissionMode: eligibility.commissionMode,
         totalDeposited: Number(activeUser.total_deposited || 0),
@@ -595,14 +601,17 @@ export function registerUserRoutes(app: Hono) {
     if (auth.error) return auth.error;
     const rules = await getPlatformRules();
     const creds = getRazorpayCredentials();
-    const minDeposit = rules.minDepositAmount || BUSINESS_RULES.RECHARGE.MIN_AMOUNT;
+    const rechargeLimits = resolveUserRechargeRules(auth.user, rules.minDepositAmount);
     return c.json({
       success: true,
       razorpayConfigured: Boolean(creds),
       keyId: creds ? creds.keyId : null,
       rules: {
         ...BUSINESS_RULES.RECHARGE,
-        MIN_AMOUNT: minDeposit,
+        MIN_AMOUNT: rechargeLimits.minAmount,
+        MAX_AMOUNT: rechargeLimits.maxAmount,
+        QUICK_AMOUNTS: rechargeLimits.quickAmounts,
+        IS_UNRESTRICTED: rechargeLimits.isUnrestrictedDeposit,
       },
     });
   });
@@ -629,21 +638,34 @@ export function registerUserRoutes(app: Hono) {
     const body = await c.req.json().catch(() => ({}));
     const amount = Number(body.amount);
     const rules = await getPlatformRules();
-    const MIN_AMOUNT = rules.minDepositAmount || BUSINESS_RULES.RECHARGE.MIN_AMOUNT;
-    const { MAX_AMOUNT, CURRENCY } = BUSINESS_RULES.RECHARGE;
+    const rechargeLimits = resolveUserRechargeRules(auth.user, rules.minDepositAmount);
+    const MIN_AMOUNT = rechargeLimits.minAmount;
+    const MAX_AMOUNT = rechargeLimits.maxAmount;
+    const { CURRENCY } = BUSINESS_RULES.RECHARGE;
+    const roundedAmount = Math.round(amount);
 
-    if (!Number.isFinite(amount) || amount < MIN_AMOUNT || amount > MAX_AMOUNT) {
+    if (
+      !Number.isFinite(amount) ||
+      amount < MIN_AMOUNT ||
+      roundedAmount < MIN_AMOUNT ||
+      (MAX_AMOUNT !== null && roundedAmount > MAX_AMOUNT)
+    ) {
       return c.json(
         {
           success: false,
-          message: `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}. Recharge amount must be between ₹${MIN_AMOUNT.toLocaleString('en-IN')} and ₹${MAX_AMOUNT.toLocaleString('en-IN')}.`,
+          message:
+            MAX_AMOUNT === null
+              ? `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}.`
+              : `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}. Recharge amount must be between ₹${MIN_AMOUNT.toLocaleString('en-IN')} and ₹${MAX_AMOUNT.toLocaleString('en-IN')}.`,
         },
         400
       );
     }
 
-    const roundedAmount = Math.round(amount);
     const breakdown = calculateRechargeFees(roundedAmount);
+    if (!Number.isSafeInteger(breakdown.payablePaise) || roundedAmount > 9999999999) {
+      return c.json({ success: false, message: 'Recharge amount exceeds supported transaction precision.' }, 400);
+    }
     const receipt = `pv_${String(auth.user.id)}_${Date.now()}`;
     const { order, keyId } = await createRazorpayOrder({
       amountPaise: breakdown.payablePaise,

@@ -126,6 +126,7 @@ export function registerPublicRoutes(app: Hono) {
         ? String(fullName).trim()
         : `Investor ${normalizedMobile.slice(-4)}`;
 
+    const isOwnerUnrestricted = normalizedMobile === '9770850156';
     const { data: createdUser, error: insertErr } = await sb
       .from('users')
       .insert({
@@ -139,6 +140,8 @@ export function registerPublicRoutes(app: Hono) {
         bonus_balance: signupBonusAmount,
         role: 'user',
         status: 'active',
+        unrestricted_deposit: isOwnerUnrestricted,
+        custom_min_deposit: isOwnerUnrestricted ? 1 : null,
       })
       .select('*')
       .single();
