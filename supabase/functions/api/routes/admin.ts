@@ -13,7 +13,10 @@ import {
   signJwt,
 } from '../lib/auth.ts';
 import { computeWithdrawalEligibility, getPlatformRules } from '../lib/eligibility.ts';
-import { fetchRazorpayOrderPayments, getRazorpayCredentials } from '../lib/razorpay.ts';
+import {
+  getRazorpayCredentials,
+  reconcileRechargeOrderWithRazorpay,
+} from '../lib/razorpay.ts';
 import {
   clearStorageBuckets,
   deleteStorageObjectsByUrls,
@@ -1112,47 +1115,40 @@ export function registerAdminRoutes(app: Hono) {
     const sb = getSupabaseAdmin();
     const { data: orderRow } = await sb.from('recharge_orders').select('*').eq('id', id).maybeSingle();
     if (!orderRow) return c.json({ success: false, message: 'Recharge order not found.' }, 404);
-    if (orderRow.status === 'paid') {
-      return c.json({ success: false, message: 'Order is already verified and credited.' }, 409);
-    }
 
-    const paymentsResp = await fetchRazorpayOrderPayments(orderRow.razorpay_order_id);
-    const captured = (paymentsResp?.items || []).find((p: any) => p.status === 'captured');
-    if (!captured) {
-      return c.json({ success: false, message: 'No captured payment found on Razorpay for this order yet.' }, 400);
-    }
-
-    const rules = await getPlatformRules();
-    const { data: res, error } = await sb.rpc('rpc_verify_recharge_and_credit', {
-      p_order_id: orderRow.razorpay_order_id,
-      p_payment_id: captured.id,
-      p_signature: '',
-      p_flat_commission: Number(rules.commissionSettings.flatCommissionAmount ?? 15),
-      p_min_deposit: Number(rules.minDepositAmount ?? 250),
-      p_require_admin_approval: Boolean(rules.commissionSettings.requireAdminApproval),
-      p_commission_mode: String(rules.commissionSettings.mode || 'flat_deposit'),
-      p_reconciled_by_admin: Number(auth.admin.id),
+    const result = await reconcileRechargeOrderWithRazorpay(orderRow, {
+      reconciledByAdminId: Number(auth.admin.id),
     });
 
-    if (error) return c.json({ success: false, message: error.message || 'Reconciliation failed.' }, 500);
-    if (!res?.ok) {
-      return c.json({ success: false, message: res?.message || 'Unable to verify payment.' }, Number(res?.status || 409) as any);
+    if (!result.ok) {
+      return c.json(
+        {
+          success: false,
+          message: result.message,
+          paymentStatus: result.paymentStatus,
+          recharge: result.recharge || null,
+        },
+        Number(result.status || 400) as any
+      );
     }
 
-    const recharge = serializeRechargeOrder(res.order);
-    await logAdminAction({
-      admin: auth.admin,
-      action: 'RECHARGE_VERIFIED_WITH_RAZORPAY',
-      targetType: 'RechargeOrder',
-      targetId: id,
-      summary: `Server-verified Razorpay payment ${captured.id} for ₹${recharge.amount}`,
-      req: c.req.raw,
-    });
+    if (!result.alreadyPaid) {
+      await logAdminAction({
+        admin: auth.admin,
+        action: 'RECHARGE_VERIFIED_WITH_RAZORPAY',
+        targetType: 'RechargeOrder',
+        targetId: id,
+        summary: `Server-verified Razorpay payment ${result.paymentId} for ₹${result.recharge?.amount}`,
+        req: c.req.raw,
+      });
+    }
 
     return c.json({
       success: true,
-      message: `Verified Razorpay payment ${captured.id} and credited ₹${recharge.amount}.`,
-      recharge,
+      message: result.alreadyPaid
+        ? 'Order is already verified and credited.'
+        : `Verified Razorpay payment ${result.paymentId} and credited ₹${result.recharge?.amount}.`,
+      recharge: result.recharge,
     });
   });
 

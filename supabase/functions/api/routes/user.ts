@@ -20,7 +20,11 @@ import {
   getPlatformRules,
   settleMaturedInvestmentsForUser,
 } from '../lib/eligibility.ts';
-import { createRazorpayOrder, getRazorpayCredentials } from '../lib/razorpay.ts';
+import {
+  createRazorpayOrder,
+  getRazorpayCredentials,
+  reconcileRechargeOrderWithRazorpay,
+} from '../lib/razorpay.ts';
 import { uploadPublicAsset } from '../lib/storage.ts';
 import {
   serializeBankAccount,
@@ -788,6 +792,55 @@ export function registerUserRoutes(app: Hono) {
       message: `₹${order.amount.toLocaleString('en-IN')} verified and credited to your wallet.`,
       walletBalance: Number(res.walletBalance || 0),
       order,
+    });
+  });
+
+  app.post('/recharge/orders/:orderId/sync', async (c) => {
+    const auth = await requireUser(c);
+    if (auth.error) return auth.error;
+    const orderId = String(c.req.param('orderId') || '').trim();
+    if (!orderId) {
+      return c.json({ success: false, message: 'Razorpay order ID is required.' }, 400);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: orderRow } = await sb
+      .from('recharge_orders')
+      .select('*')
+      .eq('razorpay_order_id', orderId)
+      .eq('user_id', Number(auth.user.id))
+      .maybeSingle();
+
+    if (!orderRow) {
+      return c.json({ success: false, message: 'Recharge order not found.' }, 404);
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const result = await reconcileRechargeOrderWithRazorpay(orderRow, {
+      fallbackFailure: body.failureMeta || null,
+    });
+
+    if (!result.ok) {
+      return c.json(
+        {
+          success: false,
+          message: result.message,
+          paymentStatus: result.paymentStatus,
+          code: (result as any).code || null,
+          isDomainMismatch: Boolean((result as any).isDomainMismatch),
+          reason: (result as any).reason || '',
+          order: result.recharge || null,
+        },
+        Number(result.status || 400) as any
+      );
+    }
+
+    return c.json({
+      success: true,
+      alreadyPaid: Boolean(result.alreadyPaid),
+      message: result.message,
+      walletBalance: result.walletBalance,
+      order: result.recharge,
     });
   });
 

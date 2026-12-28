@@ -152,9 +152,14 @@ export default function AdminRechargesPage() {
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge status={ord.status} />
+                      {ord.failureReason && (
+                        <p className="text-[11px] text-rose-600 font-semibold mt-1 max-w-[220px]">
+                          {ord.failureReason}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {ord.status === 'created' ? (
+                      {ord.status !== 'paid' ? (
                         <button
                           type="button"
                           disabled={verifyingId === ord._id}

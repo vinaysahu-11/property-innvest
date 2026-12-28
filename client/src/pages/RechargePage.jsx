@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ShieldCheck, Zap, AlertCircle, CreditCard } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Zap, AlertCircle, CreditCard, RefreshCw } from 'lucide-react';
 import AppShell from '../components/layout/AppShell';
 import StatusBadge from '../components/common/StatusBadge';
 import api from '../api/axios';
@@ -18,6 +18,10 @@ export default function RechargePage() {
   const [amount, setAmount] = useState(() => (user?.unrestrictedDeposit ? '1' : '250'));
   const [hasEditedAmount, setHasEditedAmount] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [syncingOrderId, setSyncingOrderId] = useState(null);
+  const [gatewayAlert, setGatewayAlert] = useState(null);
+  const activeOrderIdRef = useRef(null);
+  const handlerInvokedRef = useRef(false);
 
   const { data: config = null } = useQuery({
     queryKey: ['recharge-config', user?._id || ''],
@@ -40,12 +44,73 @@ export default function RechargePage() {
   });
 
   const history = historyData?.orders || [];
-  const loadData = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['recharge-history'] }),
-      queryClient.invalidateQueries({ queryKey: ['wallet'] }),
-      queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
-    ]);
+  const loadData = useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recharge-history'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+      ]),
+    [queryClient]
+  );
+
+  const syncOrderWithServer = useCallback(
+    async (orderId, failureMeta = null, { silent = false } = {}) => {
+      if (!orderId) return false;
+      setSyncingOrderId(orderId);
+      try {
+        const { data } = await api.post(`/recharge/orders/${orderId}/sync`, {
+          ...(failureMeta ? { failureMeta } : {}),
+        });
+        activeOrderIdRef.current = null;
+        setGatewayAlert(null);
+        showToast(data.message, 'success');
+        await Promise.all([refreshUser(), loadData()]);
+        return true;
+      } catch (err) {
+        const payload = err?.response?.data || {};
+        const paymentStatus = payload.paymentStatus;
+        if (paymentStatus === 'failed' || payload.code === 'RAZORPAY_DOMAIN_MISMATCH') {
+          activeOrderIdRef.current = null;
+          setGatewayAlert({
+            title: payload.isDomainMismatch
+              ? 'Razorpay Domain Whitelist Required'
+              : 'Razorpay Payment Failed',
+            message: payload.message || extractApiError(err, 'Payment was blocked at Razorpay.'),
+            reason: payload.reason || '',
+          });
+          if (!silent) {
+            showToast(payload.message || 'Payment failed at Razorpay gateway.', 'error');
+          }
+          await loadData();
+        } else if (!silent) {
+          showToast(
+            extractApiError(err, 'Payment is not captured in Razorpay yet.'),
+            'info'
+          );
+          await loadData();
+        }
+        return false;
+      } finally {
+        setSyncingOrderId(null);
+      }
+    },
+    [loadData, refreshUser, showToast]
+  );
+
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' && activeOrderIdRef.current && !handlerInvokedRef.current) {
+        syncOrderWithServer(activeOrderIdRef.current, null, { silent: true });
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [syncOrderWithServer]);
 
   const ensureRazorpayLoaded = () =>
     new Promise((resolve) => {
@@ -85,12 +150,16 @@ export default function RechargePage() {
     }
 
     setProcessing(true);
+    setGatewayAlert(null);
+    handlerInvokedRef.current = false;
     try {
       const [sdkReady, orderRes] = await Promise.all([
         ensureRazorpayLoaded(),
         api.post('/recharge/create-order', { amount: numericAmount }),
       ]);
       const { data } = orderRes;
+      activeOrderIdRef.current = data.order.id;
+      loadData();
 
       if (!sdkReady || typeof window.Razorpay !== 'function') {
         showToast('Razorpay Checkout SDK could not load. Check your internet connection.', 'error');
@@ -108,35 +177,58 @@ export default function RechargePage() {
         prefill: data.prefill,
         theme: { color: '#065F46' },
         handler: async (response) => {
+          handlerInvokedRef.current = true;
           try {
             const verifyRes = await api.post('/recharge/verify', {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
             });
+            activeOrderIdRef.current = null;
+            setGatewayAlert(null);
             showToast(verifyRes.data.message, 'success');
             await Promise.all([refreshUser(), loadData()]);
           } catch (verifyErr) {
-            showToast(
-              extractApiError(verifyErr, 'Payment signature verification failed.'),
-              'error'
-            );
+            const synced = await syncOrderWithServer(data.order.id, null, { silent: true });
+            if (!synced) {
+              showToast(
+                extractApiError(verifyErr, 'Payment signature verification failed.'),
+                'error'
+              );
+            }
           } finally {
             setProcessing(false);
           }
         },
         modal: {
-          ondismiss: () => {
+          ondismiss: async () => {
             setProcessing(false);
-            showToast('Payment window closed.', 'info');
+            if (!handlerInvokedRef.current && data?.order?.id) {
+              const settled = await syncOrderWithServer(data.order.id, null, { silent: true });
+              if (!settled && activeOrderIdRef.current === data.order.id) {
+                showToast('Payment window closed. Tap "Check Status" if money was debited.', 'info');
+                activeOrderIdRef.current = null;
+              }
+            }
           },
         },
       };
 
       const rzp = new window.Razorpay(options);
-      rzp.on('payment.failed', (resp) => {
+      rzp.on('payment.failed', async (resp) => {
+        handlerInvokedRef.current = true;
         setProcessing(false);
-        showToast(resp?.error?.description || 'Payment failed at gateway.', 'error');
+        const errInfo = resp?.error || {};
+        await syncOrderWithServer(
+          data.order.id,
+          {
+            description: errInfo.description,
+            reason: errInfo.reason,
+            code: errInfo.code,
+            paymentId: errInfo?.metadata?.payment_id,
+          },
+          { silent: false }
+        );
       });
       rzp.open();
     } catch (err) {
@@ -186,9 +278,24 @@ export default function RechargePage() {
                 Server-side signature verification is active and ready. Add your Razorpay Test/Live{' '}
                 <code className="bg-amber-100 px-1 rounded font-bold">RAZORPAY_KEY_ID</code> and{' '}
                 <code className="bg-amber-100 px-1 rounded font-bold">RAZORPAY_KEY_SECRET</code> in{' '}
-                <code className="bg-amber-100 px-1 rounded font-bold">server/.env</code> to open live
+                <code className="bg-amber-100 px-1 rounded font-bold">Supabase Edge Function secrets</code> to open live
                 Razorpay Checkout.
               </p>
+            </div>
+          </div>
+        )}
+
+        {gatewayAlert && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-rose-950 shadow-card">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-extrabold">{gatewayAlert.title}</p>
+              <p className="mt-1 leading-relaxed text-rose-900">{gatewayAlert.message}</p>
+              {gatewayAlert.reason && gatewayAlert.reason !== gatewayAlert.message && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-700">
+                  Gateway details: {gatewayAlert.reason}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -324,9 +431,29 @@ export default function RechargePage() {
                     <p className="text-[11px] text-slate-500 truncate">
                       Order: {ord.razorpayOrderId}
                     </p>
+                    {ord.failureReason && (
+                      <p className="text-[11px] font-semibold text-rose-600 mt-0.5">
+                        {ord.failureReason}
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-400">{formatDateTime(ord.createdAt)}</p>
                   </div>
-                  <StatusBadge status={ord.status} />
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <StatusBadge status={ord.status} />
+                    {ord.status !== 'paid' && (
+                      <button
+                        type="button"
+                        disabled={syncingOrderId === ord.razorpayOrderId}
+                        onClick={() => syncOrderWithServer(ord.razorpayOrderId, null, { silent: false })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${syncingOrderId === ord.razorpayOrderId ? 'animate-spin' : ''}`}
+                        />
+                        <span>{syncingOrderId === ord.razorpayOrderId ? 'Checking...' : 'Check Status'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
