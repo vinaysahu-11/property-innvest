@@ -480,12 +480,14 @@ export default function RechargePage() {
 
             <button
               type="submit"
-              disabled={creatingIntent || !activeBank || numericAmount < minDeposit}
+              disabled={creatingIntent || loadingConfig || !activeBank || numericAmount < minDeposit}
               className="w-full py-3.5 rounded-2xl btn-dark-gradient disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-md"
             >
               <QrCode className="w-4 h-4" />
               <span>
-                {creatingIntent
+                {loadingConfig
+                  ? 'Loading Active UPI Bank...'
+                  : creatingIntent
                   ? 'Preparing Payment Details...'
                   : `Show QR & Pay ${formatINR(numericAmount, 2)} via UPI`}
               </span>
@@ -720,7 +722,11 @@ export default function RechargePage() {
             </div>
           </div>
 
-          {filteredManualPayments.length === 0 ? (
+          {loadingHistory && manualPayments.length === 0 ? (
+            <div className="bg-white rounded-[24px] p-6 text-center text-xs text-slate-400 border border-emerald-100">
+              Loading payment history...
+            </div>
+          ) : filteredManualPayments.length === 0 ? (
             <div className="bg-white rounded-[24px] p-6 text-center text-xs text-slate-400 border border-emerald-100">
               {historyFilter === 'all'
                 ? 'No UPI payment submissions yet.'

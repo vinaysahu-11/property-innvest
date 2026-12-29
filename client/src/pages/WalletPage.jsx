@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/layout/AppShell';
 import StatusBadge from '../components/common/StatusBadge';
+import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import useSafeBack from '../hooks/useSafeBack';
 import { formatDateTime, formatINR } from '../utils/format';
@@ -31,6 +32,7 @@ const TX_FILTERS = [
 export default function WalletPage() {
   const navigate = useNavigate();
   const handleBack = useSafeBack('/');
+  const { user } = useAuth();
 
   const [filterType, setFilterType] = useState('all');
   const [viewMode, setViewMode] = useState('transactions');

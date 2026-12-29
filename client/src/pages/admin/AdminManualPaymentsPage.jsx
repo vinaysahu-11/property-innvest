@@ -122,7 +122,7 @@ export default function AdminManualPaymentsPage({ defaultTab = 'manual' }) {
     setLegacyLoading(true);
     try {
       const res = await adminApi.get('/recharges');
-      setLegacyOrders(res.data?.orders || []);
+      setLegacyOrders(res.data?.recharges || res.data?.orders || []);
     } catch (err) {
       showToast(extractApiError(err, 'Failed to load historical Razorpay archive.'), 'error');
     } finally {
@@ -678,12 +678,22 @@ export default function AdminManualPaymentsPage({ defaultTab = 'manual' }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+            <div className="p-4 bg-slate-100 flex flex-col items-center justify-center max-h-[75vh] overflow-auto gap-3">
               <img
                 src={screenshotModal.screenshotUrl}
                 alt={`Screenshot for ${screenshotModal.transactionId}`}
-                className="max-h-[68vh] w-auto rounded-xl shadow"
+                className="min-w-[180px] max-h-[62vh] w-auto object-contain bg-white rounded-xl shadow"
               />
+              {screenshotModal.screenshotUrl && (
+                <a
+                  href={screenshotModal.screenshotUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-extrabold text-emerald-700 hover:underline"
+                >
+                  Open Full Image in New Tab
+                </a>
+              )}
             </div>
           </div>
         </div>
