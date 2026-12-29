@@ -152,8 +152,37 @@ export default function AdminUpiBanksPage() {
   };
 
   const handleActivateSlot = async (slot) => {
+    const bank = banks.find((b) => b.slotNumber === slot);
+    const form = forms[slot] || bank || {};
+    const displayName = String(form.displayName || `Bank ${slot}`).trim();
+    const bankName = String(form.bankName ?? bank?.bankName ?? '').trim();
+    const accountHolder = String(form.accountHolder ?? bank?.accountHolder ?? '').trim();
+    const upiId = String(form.upiId ?? bank?.upiId ?? '').trim();
+
+    if (!bankName || !accountHolder || !upiId) {
+      showToast('Enter and save Bank Name, Account Holder Name, and UPI ID before activating.', 'error');
+      return;
+    }
+
     setActivatingSlot(slot);
     try {
+      const needsSaveOrEnable =
+        !bank?.isEnabled ||
+        displayName !== (bank?.displayName || '') ||
+        bankName !== (bank?.bankName || '') ||
+        accountHolder !== (bank?.accountHolder || '') ||
+        upiId !== (bank?.upiId || '');
+
+      if (needsSaveOrEnable) {
+        await adminApi.put(`/upi-banks/${slot}`, {
+          displayName,
+          bankName,
+          accountHolder,
+          upiId,
+          isEnabled: true,
+        });
+      }
+
       const res = await adminApi.post(`/upi-banks/${slot}/activate`);
       syncFromPayload(res.data);
       showToast(res.data?.message || `Switched active receiving account to Bank ${slot}.`, 'success');
@@ -406,6 +435,34 @@ export default function AdminUpiBanksPage() {
                     />
                   </div>
 
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Account Status</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => updateFormField(slot, 'isEnabled', true)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-extrabold transition-colors ${
+                          form.isEnabled
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'
+                        }`}
+                      >
+                        Active
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateFormField(slot, 'isEnabled', false)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-extrabold transition-colors ${
+                          !form.isEnabled
+                            ? 'bg-slate-800 text-white border-slate-800 shadow-sm'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        Inactive
+                      </button>
+                    </div>
+                  </div>
+
                   {/* UPI QR Code Upload & Preview */}
                   <div className="pt-1">
                     <label className="block font-bold text-slate-700 mb-1.5">UPI QR Code</label>
@@ -493,7 +550,13 @@ export default function AdminUpiBanksPage() {
                   {!bank.isActive ? (
                     <button
                       type="button"
-                      disabled={isActivating || !bank.isConfigured}
+                      disabled={
+                        isActivating ||
+                        (!bank.isConfigured &&
+                          (!String(form.bankName || '').trim() ||
+                            !String(form.accountHolder || '').trim() ||
+                            !String(form.upiId || '').trim()))
+                      }
                       onClick={() => handleActivateSlot(slot)}
                       className="flex-1 py-2.5 px-3 rounded-xl border border-emerald-600 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
                     >
