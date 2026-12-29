@@ -246,9 +246,9 @@ export default function PropertyDetailPage() {
         loading={investing}
         onClose={() => setShowConfirm(false)}
         onConfirm={handleConfirmInvest}
-        onGoRecharge={() => {
+        onGoRecharge={(targetPlan) => {
           setShowConfirm(false);
-          navigate('/recharge');
+          navigate(targetPlan?._id ? `/recharge?planId=${targetPlan._id}` : '/recharge');
         }}
       />
     </AppShell>

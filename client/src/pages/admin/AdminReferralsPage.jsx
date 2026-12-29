@@ -276,7 +276,7 @@ export default function AdminReferralsPage() {
               className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 font-bold"
             />
             <p className="mt-1.5 text-[11px] text-slate-500">
-              Enforced server-side on Razorpay order creation.
+              Enforced server-side on deposit payment requests.
             </p>
           </div>
 

@@ -11,6 +11,11 @@ import {
   resolveDailyScheduleTiers,
   resolveUserRechargeRules,
   buildDailyScheduleState,
+  normalizeUtr,
+  isValidUtrNumber,
+  isValidUpiId,
+  buildUpiDeepLinks,
+  computeAnalyticsDateRange,
 } from '../supabase/functions/api/lib/pureLogic.mjs';
 
 test('calculateRechargeFees grosses up 2% Razorpay fee + 18% GST so net bank settlement meets full target', () => {
@@ -166,4 +171,53 @@ test('resolveUserRechargeRules unlocks ₹1/unlimited deposits exclusively for 9
   assert.equal(spoofedUserRules.isUnrestrictedDeposit, false);
   assert.equal(spoofedUserRules.minAmount, 250);
   assert.equal(spoofedUserRules.maxAmount, 500000);
+});
+
+test('UPI validation, UTR normalization, and deep link builder handle app payloads cleanly', () => {
+  assert.equal(normalizeUtr('  utr 4123 9876 1201 '), 'UTR412398761201');
+  assert.equal(isValidUtrNumber('412398761201'), true);
+  assert.equal(isValidUtrNumber('ab12'), false);
+  assert.equal(isValidUtrNumber('UTR-INVALID!'), false);
+
+  assert.equal(isValidUpiId('propvault@okhdfcbank'), true);
+  assert.equal(isValidUpiId('not-a-upi'), false);
+
+  const links = buildUpiDeepLinks({
+    upiId: 'propvault@okicici',
+    accountHolder: 'PropVault Realty',
+    amount: 599,
+    transactionRef: 'REQ12345',
+    transactionNote: 'Silver Plan',
+  });
+  assert.ok(links.standard.startsWith('upi://pay?'));
+  assert.ok(links.standard.includes('pa=propvault%40okicici'));
+  assert.ok(links.standard.includes('am=599.00'));
+  assert.ok(links.gpay.startsWith('tez://upi/pay?'));
+  assert.ok(links.phonepe.startsWith('phonepe://pay?'));
+  assert.ok(links.paytm.startsWith('paytmmp://pay?'));
+  assert.ok(links.bhim.startsWith('bhim://upi/pay?'));
+});
+
+test('computeAnalyticsDateRange resolves IST presets deterministically', () => {
+  const fixedNow = new Date('2026-12-29T10:00:00.000Z'); // 2026-12-29 15:30 IST
+  const today = computeAnalyticsDateRange({ preset: 'today', now: fixedNow });
+  assert.equal(today.fromIso, '2026-12-28T18:30:00.000Z');
+  assert.equal(today.toIso, '2026-12-29T18:29:59.999Z');
+
+  const yesterday = computeAnalyticsDateRange({ preset: 'yesterday', now: fixedNow });
+  assert.equal(yesterday.fromIso, '2026-12-27T18:30:00.000Z');
+  assert.equal(yesterday.toIso, '2026-12-28T18:29:59.999Z');
+
+  const custom = computeAnalyticsDateRange({
+    preset: 'custom',
+    from: '2026-12-01',
+    to: '2026-12-15',
+    now: fixedNow,
+  });
+  assert.equal(custom.fromIso, '2026-11-30T18:30:00.000Z');
+  assert.equal(custom.toIso, '2026-12-15T18:29:59.999Z');
+
+  const all = computeAnalyticsDateRange({ preset: 'all', now: fixedNow });
+  assert.equal(all.fromIso, null);
+  assert.equal(all.toIso, null);
 });

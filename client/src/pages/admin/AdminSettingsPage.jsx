@@ -198,9 +198,11 @@ export default function AdminSettingsPage() {
       {/* CSV Report Exports */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
         <h2 className="text-sm font-extrabold text-slate-900">Export CSV Financial Reports</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
             { key: 'transactions', label: 'Transactions CSV' },
+            { key: 'manual_payments', label: 'Manual UPI CSV' },
+            { key: 'bank_collections', label: 'Bank Collections CSV' },
             { key: 'withdrawals', label: 'Withdrawals CSV' },
             { key: 'investments', label: 'Investments CSV' },
             { key: 'users', label: 'Users CSV' },

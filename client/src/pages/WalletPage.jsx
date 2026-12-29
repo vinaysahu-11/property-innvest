@@ -271,7 +271,7 @@ export default function WalletPage() {
           <div className="bg-white rounded-[24px] shadow-card border border-emerald-100 overflow-hidden">
             {deposits.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
-                No verified Razorpay deposits recorded yet.
+                No verified deposits recorded yet.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -283,7 +283,9 @@ export default function WalletPage() {
                         <span>Verified Deposit {formatINR(dep.amount)}</span>
                       </p>
                       <p className="text-[11px] text-slate-500 truncate">
-                        Payment ID: {dep.razorpayPaymentId} · Paid {formatINR(dep.payableAmount, 2)}
+                        {dep.utrNumber
+                          ? `UTR: ${dep.utrNumber} · ${dep.bankName || 'Verified UPI'} · Paid ${formatINR(dep.payableAmount, 2)}`
+                          : `Payment ID: ${dep.razorpayPaymentId} · Paid ${formatINR(dep.payableAmount, 2)}`}
                       </p>
                       <p className="text-[11px] text-slate-400">{formatDateTime(dep.verifiedAt || dep.createdAt)}</p>
                     </div>

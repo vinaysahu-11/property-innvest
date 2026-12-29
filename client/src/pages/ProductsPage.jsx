@@ -155,9 +155,9 @@ export default function ProductsPage() {
         loading={investing}
         onClose={() => setSelectedPlan(null)}
         onConfirm={handleConfirmInvest}
-        onGoRecharge={() => {
+        onGoRecharge={(targetPlan) => {
           setSelectedPlan(null);
-          navigate('/recharge');
+          navigate(targetPlan?._id ? `/recharge?planId=${targetPlan._id}` : '/recharge');
         }}
       />
     </AppShell>

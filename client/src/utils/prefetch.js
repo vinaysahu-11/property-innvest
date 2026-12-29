@@ -134,6 +134,10 @@ export function prefetchRoute(path) {
       queryKey: ['recharge-config'],
       queryFn: () => api.get('/recharge/config').then((r) => r.data),
     });
+    queryClient.prefetchQuery({
+      queryKey: ['recharge-history'],
+      queryFn: () => api.get('/recharge/history').then((r) => r.data),
+    });
   }
 }
 

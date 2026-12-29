@@ -29,6 +29,11 @@ const SupportChatPage = lazy(lazyWithRetry(routeImports['/support']));
 
 const AdminDashboardPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminDashboardPage')));
 const AdminUsersPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminUsersPage')));
+const AdminUpiBanksPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminUpiBanksPage')));
+const AdminManualPaymentsPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminManualPaymentsPage')));
+const AdminBankCollectionsPage = lazy(
+  lazyWithRetry(() => import('./pages/admin/AdminBankCollectionsPage'))
+);
 const AdminBanksPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminBanksPage')));
 const AdminPropertiesPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminPropertiesPage')));
 const AdminPlansPage = lazy(lazyWithRetry(() => import('./pages/admin/AdminPlansPage')));
@@ -96,6 +101,9 @@ function AppRoutes() {
           <Route element={<AdminRoute />}>
             <Route path="/admin" element={<AdminDashboardPage />} />
             <Route path="/admin/users" element={<AdminUsersPage />} />
+            <Route path="/admin/upi-banks" element={<AdminUpiBanksPage />} />
+            <Route path="/admin/payments" element={<AdminManualPaymentsPage />} />
+            <Route path="/admin/bank-collections" element={<AdminBankCollectionsPage />} />
             <Route path="/admin/banks" element={<AdminBanksPage />} />
             <Route path="/admin/properties" element={<AdminPropertiesPage />} />
             <Route path="/admin/plans" element={<AdminPlansPage />} />

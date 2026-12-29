@@ -14,7 +14,7 @@ function extFromMime(mime: string, originalName = ''): string {
 }
 
 export async function uploadPublicAsset(params: {
-  bucket: 'property-assets' | 'chat-images' | 'withdrawal-proofs';
+  bucket: 'property-assets' | 'chat-images' | 'withdrawal-proofs' | 'payment-qr-codes';
   file: File;
   prefix: string;
   exactFilename?: string;
@@ -73,13 +73,99 @@ export async function deleteStorageObjectsByUrls(urls: string[]) {
   }
 }
 
-export async function clearStorageBuckets(buckets: Array<'chat-images' | 'withdrawal-proofs'>) {
+export async function clearStorageBuckets(
+  buckets: Array<'chat-images' | 'withdrawal-proofs' | 'payment-screenshots'>
+) {
   const sb = getSupabaseAdmin();
   for (const bucket of buckets) {
     const { data: items } = await sb.storage.from(bucket).list('', { limit: 1000 });
-    const names = (items || []).map((item: any) => item.name).filter(Boolean);
-    if (names.length > 0) {
-      await sb.storage.from(bucket).remove(names).catch(() => {});
+    for (const item of items || []) {
+      if (!item.name) continue;
+      if (!item.id) {
+        // Folder prefix inside payment-screenshots/<userId>/
+        const { data: nested } = await sb.storage.from(bucket).list(item.name, { limit: 1000 });
+        const nestedKeys = (nested || []).map((n: any) => `${item.name}/${n.name}`).filter(Boolean);
+        if (nestedKeys.length > 0) {
+          await sb.storage.from(bucket).remove(nestedKeys).catch(() => {});
+        }
+      } else {
+        await sb.storage.from(bucket).remove([item.name]).catch(() => {});
+      }
     }
   }
+}
+
+export function getPublicQrImageUrl(storagePath = ''): string {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  return `${getPublicSupabaseUrl()}/storage/v1/object/public/payment-qr-codes/${encodeURIComponent(clean)}`;
+}
+
+export async function uploadPaymentQrCode(params: { file: File; slotNumber: number }) {
+  const uploaded = await uploadPublicAsset({
+    bucket: 'payment-qr-codes',
+    file: params.file,
+    prefix: `qr_bank_${params.slotNumber}`,
+    allowPdf: false,
+  });
+  return {
+    path: uploaded.storageKey,
+    url: uploaded.url,
+    fileName: uploaded.fileName,
+  };
+}
+
+export async function deletePaymentQrCode(storagePath = '') {
+  const clean = String(storagePath || '').trim();
+  if (!clean || /^https?:\/\//i.test(clean)) return;
+  const sb = getSupabaseAdmin();
+  await sb.storage.from('payment-qr-codes').remove([clean]).catch(() => {});
+}
+
+export async function uploadPrivatePaymentScreenshot(params: {
+  userId: number | string;
+  file: File;
+  prefix: string;
+}) {
+  const { userId, file, prefix } = params;
+  const mime = String(file.type || 'image/jpeg').toLowerCase();
+  const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  if (!allowed.has(mime)) {
+    throw new Error('Only JPG, PNG, or WEBP payment screenshots are allowed.');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('Payment screenshot size cannot exceed 5 MB.');
+  }
+  const cleanExt = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+  const safePath = `${String(userId)}/${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}${cleanExt}`;
+  const buffer = await file.arrayBuffer();
+  const sb = getSupabaseAdmin();
+  const { error } = await sb.storage.from('payment-screenshots').upload(safePath, buffer, {
+    contentType: mime,
+    upsert: false,
+  });
+  if (error) {
+    throw new Error(error.message || 'Screenshot upload failed.');
+  }
+  return { path: safePath };
+}
+
+export async function deletePrivatePaymentScreenshot(storagePath = '') {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return;
+  const sb = getSupabaseAdmin();
+  await sb.storage.from('payment-screenshots').remove([clean]).catch(() => {});
+}
+
+export async function createSignedScreenshotUrl(storagePath = '', expiresInSeconds = 3600): Promise<string> {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  const sb = getSupabaseAdmin();
+  const { data, error } = await sb.storage
+    .from('payment-screenshots')
+    .createSignedUrl(clean, expiresInSeconds);
+  if (error || !data?.signedUrl) return '';
+  return data.signedUrl;
 }

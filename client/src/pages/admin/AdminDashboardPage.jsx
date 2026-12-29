@@ -154,7 +154,7 @@ export default function AdminDashboardPage() {
 
         <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-sm">
           <h2 className="text-sm font-extrabold text-slate-900 mb-1">Monthly Revenue & Cashflow</h2>
-          <p className="text-xs text-slate-500 mb-4">Verified Razorpay recharges vs approved withdrawals</p>
+          <p className="text-xs text-slate-500 mb-4">Verified UPI & historical deposits vs approved withdrawals</p>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={charts.monthlyRevenue || []}>

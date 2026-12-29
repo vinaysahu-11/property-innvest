@@ -221,7 +221,7 @@ export default function AccountPage() {
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-extrabold text-slate-900 truncate">Recharge</p>
-                <p className="text-[11px] text-slate-400 truncate">Razorpay & records</p>
+                <p className="text-[11px] text-slate-400 truncate">UPI pay & history</p>
               </div>
             </Link>
 

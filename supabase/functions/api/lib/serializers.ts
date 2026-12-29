@@ -1,4 +1,5 @@
-import { maskMobileNumber, computeYieldState } from './pureLogic.mjs';
+import { maskMobileNumber, computeYieldState, buildUpiDeepLinks } from './pureLogic.mjs';
+import { getPublicQrImageUrl } from './storage.ts';
 
 export const STATUS_LABELS: Record<string, string> = {
   pending: 'Pending',
@@ -315,15 +316,174 @@ export function serializeDeposit(row: Record<string, any>) {
     id,
     userId: String(row.user_id),
     rechargeOrderId: row.recharge_order_id ? String(row.recharge_order_id) : null,
-    razorpayOrderId: row.razorpay_order_id,
-    razorpayPaymentId: row.razorpay_payment_id,
+    manualPaymentId: row.manual_payment_id ? String(row.manual_payment_id) : null,
+    razorpayOrderId: row.razorpay_order_id || '',
+    razorpayPaymentId: row.razorpay_payment_id || '',
+    utrNumber: row.utr_number || '',
+    bankAccountId: row.bank_account_id ? String(row.bank_account_id) : null,
+    bankName: row.bank_name || '',
+    receivingUpiId: row.receiving_upi_id || '',
     amount: Number(row.amount || 0),
     transactionFee: Number(row.transaction_fee || 0),
     gstAmount: Number(row.gst_amount || 0),
     payableAmount: Number(row.payable_amount || row.amount || 0),
-    paymentMethod: row.payment_method || 'razorpay',
+    paymentMethod: row.payment_method || 'manual_upi',
     status: row.status || 'verified',
     verifiedAt: row.verified_at || null,
+    createdAt: row.created_at,
+  };
+}
+
+export function serializeUpiBank(
+  row: Record<string, any>,
+  { activeBankId = null, stats = null }: { activeBankId?: string | number | null; stats?: any } = {}
+) {
+  const id = String(row.id);
+  const isActive = Boolean(activeBankId && String(activeBankId) === id);
+  const isConfigured = Boolean(
+    String(row.bank_name || '').trim() &&
+      String(row.account_holder || '').trim() &&
+      String(row.upi_id || '').trim()
+  );
+  return {
+    _id: id,
+    id,
+    slotNumber: Number(row.slot_number),
+    displayName: row.display_name || `Bank ${row.slot_number}`,
+    bankName: row.bank_name || '',
+    accountHolder: row.account_holder || '',
+    upiId: row.upi_id || '',
+    qrImagePath: row.qr_image_path || '',
+    qrImageUrl: getPublicQrImageUrl(row.qr_image_path || ''),
+    isEnabled: Boolean(row.is_enabled),
+    isActive,
+    isConfigured,
+    ...(stats ? { stats } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function serializePaymentIntent(row: Record<string, any>) {
+  const id = String(row.id);
+  const amount = Number(row.amount || 0);
+  const upiLinks = buildUpiDeepLinks({
+    upiId: row.receiving_upi_id || '',
+    accountHolder: row.account_holder || row.bank_name || 'Merchant',
+    amount,
+    transactionRef: row.request_code || '',
+    transactionNote: row.plan_name ? `${row.plan_name}` : `PropVault ${row.request_code || ''}`,
+  });
+  return {
+    _id: id,
+    id,
+    requestCode: row.request_code,
+    userId: String(row.user_id),
+    planId: row.plan_id ? String(row.plan_id) : null,
+    planName: row.plan_name || '',
+    amount,
+    bankAccountId: row.bank_account_id ? String(row.bank_account_id) : null,
+    slotNumber: Number(row.slot_number || 1),
+    bankDisplayName: row.bank_display_name || `Bank ${row.slot_number || 1}`,
+    bankName: row.bank_name || '',
+    accountHolder: row.account_holder || '',
+    receivingUpiId: row.receiving_upi_id || '',
+    qrImagePath: row.qr_image_path || '',
+    qrImageUrl: getPublicQrImageUrl(row.qr_image_path || ''),
+    upiLinks,
+    status: row.status || 'initiated',
+    manualPaymentId: row.manual_payment_id ? String(row.manual_payment_id) : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const MANUAL_PAYMENT_STATUS_LABELS: Record<string, string> = {
+  pending: 'Payment Pending',
+  verified: 'Payment Verified',
+  rejected: 'Payment Rejected',
+};
+
+export function serializeManualPayment(
+  row: Record<string, any>,
+  {
+    includeUser = false,
+    screenshotUrl = '',
+    auditLogs = null,
+    verifiedByAdmin = null,
+  }: {
+    includeUser?: boolean;
+    screenshotUrl?: string;
+    auditLogs?: any[] | null;
+    verifiedByAdmin?: Record<string, any> | null;
+  } = {}
+) {
+  const id = String(row.id);
+  const userObj = row.user || null;
+  const adminObj = verifiedByAdmin || row.verified_by_admin || null;
+  return {
+    _id: id,
+    id,
+    transactionId: row.transaction_id,
+    intentId: row.intent_id ? String(row.intent_id) : null,
+    userId:
+      includeUser && userObj
+        ? {
+            _id: String(userObj.id),
+            id: String(userObj.id),
+            fullName: userObj.full_name,
+            mobileNumber: userObj.mobile_number,
+          }
+        : String(row.user_id),
+    userNumericId: String(row.user_id),
+    planId: row.plan_id ? String(row.plan_id) : null,
+    planName: row.plan_name || '',
+    amount: Number(row.amount || 0),
+    bankAccountId: row.bank_account_id ? String(row.bank_account_id) : null,
+    slotNumber: Number(row.slot_number || 1),
+    bankDisplayName: row.bank_display_name || `Bank ${row.slot_number || 1}`,
+    bankName: row.bank_name || '',
+    accountHolder: row.account_holder || '',
+    receivingUpiId: row.receiving_upi_id || '',
+    qrImageUrl: getPublicQrImageUrl(row.qr_image_path || ''),
+    utrNumber: row.utr_number || '',
+    screenshotPath: row.screenshot_path || '',
+    screenshotUrl: screenshotUrl || '',
+    status: row.status || 'pending',
+    statusLabel: MANUAL_PAYMENT_STATUS_LABELS[row.status] || row.status,
+    verifiedBy: adminObj
+      ? {
+          id: String(adminObj.id),
+          fullName: adminObj.full_name,
+          username: adminObj.username || adminObj.mobile_number,
+        }
+      : row.verified_by
+      ? String(row.verified_by)
+      : null,
+    verifiedAt: row.verified_at || null,
+    rejectionReason: row.rejection_reason || '',
+    adminNote: row.admin_note || '',
+    depositId: row.deposit_id ? String(row.deposit_id) : null,
+    investmentId: row.investment_id ? String(row.investment_id) : null,
+    ...(auditLogs ? { auditLogs } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function serializePaymentAuditLog(row: Record<string, any>) {
+  const id = String(row.id);
+  return {
+    _id: id,
+    id,
+    paymentId: String(row.payment_id),
+    adminId: row.admin_id ? String(row.admin_id) : null,
+    actorRole: row.actor_role || 'admin',
+    action: row.action,
+    previousStatus: row.previous_status || '',
+    newStatus: row.new_status,
+    note: row.note || '',
+    metadata: row.metadata || {},
     createdAt: row.created_at,
   };
 }

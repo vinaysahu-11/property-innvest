@@ -7,8 +7,8 @@ export const BUSINESS_RULES = {
     MIN_AMOUNT: 250,
     MAX_AMOUNT: 500000,
     CURRENCY: 'INR',
-    FEE_PERCENT: 2,
-    GST_ON_FEE_PERCENT: 18,
+    FEE_PERCENT: 0,
+    GST_ON_FEE_PERCENT: 0,
     QUICK_AMOUNTS: [250, 399, 599, 999, 1999, 4999],
   },
   SIGNUP_BONUS: {
@@ -71,6 +71,119 @@ export function maskMobileNumber(mobile = '') {
   return `+91 ${m.slice(0, 3)}****${m.slice(-3)}`;
 }
 
+export function normalizeUtr(raw = '') {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+export function isValidUtrNumber(raw = '') {
+  const norm = normalizeUtr(raw);
+  return /^[A-Z0-9]{6,35}$/.test(norm);
+}
+
+export function isValidUpiId(raw = '') {
+  const clean = String(raw || '').trim();
+  return /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,64}$/.test(clean);
+}
+
+export function buildUpiDeepLinks({
+  upiId = '',
+  accountHolder = '',
+  amount = 0,
+  transactionNote = '',
+  transactionRef = '',
+}) {
+  const pa = String(upiId || '').trim();
+  if (!pa) {
+    return { standard: '', gpay: '', phonepe: '', paytm: '', bhim: '' };
+  }
+  const pn = String(accountHolder || 'Merchant').trim().slice(0, 60);
+  const am = Math.max(0, Number(amount || 0)).toFixed(2);
+  const queryParts = [
+    `pa=${encodeURIComponent(pa)}`,
+    `pn=${encodeURIComponent(pn)}`,
+    `am=${encodeURIComponent(am)}`,
+    'cu=INR',
+  ];
+  if (transactionRef) {
+    queryParts.push(`tr=${encodeURIComponent(String(transactionRef).trim().slice(0, 35))}`);
+  }
+  if (transactionNote) {
+    queryParts.push(`tn=${encodeURIComponent(String(transactionNote).trim().slice(0, 60))}`);
+  }
+  const qs = queryParts.join('&');
+  return {
+    standard: `upi://pay?${qs}`,
+    gpay: `tez://upi/pay?${qs}`,
+    phonepe: `phonepe://pay?${qs}`,
+    paytm: `paytmmp://pay?${qs}`,
+    bhim: `bhim://upi/pay?${qs}`,
+  };
+}
+
+export function computeAnalyticsDateRange({
+  preset = 'all',
+  from = '',
+  to = '',
+  now = new Date(),
+} = {}) {
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  const istNow = new Date(now.getTime() + IST_OFFSET_MS);
+  const y = istNow.getUTCFullYear();
+  const m = istNow.getUTCMonth();
+  const d = istNow.getUTCDate();
+  const todayStartMs = Date.UTC(y, m, d) - IST_OFFSET_MS;
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  const parseIstDay = (dateStr, endOfDay = false) => {
+    const match = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    const baseMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - IST_OFFSET_MS;
+    return new Date(endOfDay ? baseMs + dayMs - 1 : baseMs).toISOString();
+  };
+
+  if (preset === 'today') {
+    return {
+      fromIso: new Date(todayStartMs).toISOString(),
+      toIso: new Date(todayStartMs + dayMs - 1).toISOString(),
+    };
+  }
+  if (preset === 'yesterday') {
+    return {
+      fromIso: new Date(todayStartMs - dayMs).toISOString(),
+      toIso: new Date(todayStartMs - 1).toISOString(),
+    };
+  }
+  if (preset === '7d') {
+    return {
+      fromIso: new Date(todayStartMs - 6 * dayMs).toISOString(),
+      toIso: new Date(todayStartMs + dayMs - 1).toISOString(),
+    };
+  }
+  if (preset === '30d') {
+    return {
+      fromIso: new Date(todayStartMs - 29 * dayMs).toISOString(),
+      toIso: new Date(todayStartMs + dayMs - 1).toISOString(),
+    };
+  }
+  if (preset === 'this_month') {
+    const monthStartMs = Date.UTC(y, m, 1) - IST_OFFSET_MS;
+    return {
+      fromIso: new Date(monthStartMs).toISOString(),
+      toIso: new Date(todayStartMs + dayMs - 1).toISOString(),
+    };
+  }
+  if (preset === 'custom') {
+    return {
+      fromIso: parseIstDay(from, false),
+      toIso: parseIstDay(to, true),
+    };
+  }
+  return { fromIso: null, toIso: null };
+}
+
 export function resolveUserRechargeRules(user, platformMinDeposit = BUSINESS_RULES.RECHARGE.MIN_AMOUNT) {
   const parsedPlatformMin = Number(platformMinDeposit);
   const normalizedPlatformMin =
@@ -114,9 +227,7 @@ export function maskAccountNumber(acc = '') {
  * Gross-up calculation so after Razorpay deducts 2% fee on gross payment
  * plus 18% GST on that fee, the net settlement equals `baseAmount`.
  */
-export function calculateRechargeFees(baseAmount) {
-  const feePercent = BUSINESS_RULES.RECHARGE.FEE_PERCENT ?? 2;
-  const gstPercent = BUSINESS_RULES.RECHARGE.GST_ON_FEE_PERCENT ?? 18;
+export function calculateRechargeFees(baseAmount, feePercent = 2, gstPercent = 18) {
   const effectiveRate = (feePercent / 100) * (1 + gstPercent / 100);
 
   const basePaise = Math.round(Number(baseAmount) * 100);

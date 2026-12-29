@@ -96,7 +96,7 @@ export default function ConfirmInvestModal({
             {!hasSufficientBalance && (
               <button
                 type="button"
-                onClick={onGoRecharge}
+                onClick={() => onGoRecharge(plan)}
                 className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
               >
                 Recharge Now
@@ -137,10 +137,10 @@ export default function ConfirmInvestModal({
             ) : (
               <button
                 type="button"
-                onClick={onGoRecharge}
+                onClick={() => onGoRecharge(plan)}
                 className="flex-[1.5] py-3 rounded-2xl btn-dark-gradient text-white font-extrabold text-sm shadow-md"
               >
-                Add Funds via Razorpay
+                Pay via UPI / Add Funds
               </button>
             )}
           </div>

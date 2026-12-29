@@ -2,6 +2,8 @@ import { Hono } from 'jsr:@hono/hono@^4.7.0';
 import { getSupabaseAdmin } from '../lib/db.ts';
 import {
   BUSINESS_RULES,
+  computeAnalyticsDateRange,
+  isValidUpiId,
   normalizeMobileNumber,
 } from '../lib/pureLogic.mjs';
 import {
@@ -14,12 +16,11 @@ import {
 } from '../lib/auth.ts';
 import { computeWithdrawalEligibility, getPlatformRules } from '../lib/eligibility.ts';
 import {
-  getRazorpayCredentials,
-  reconcileRechargeOrderWithRazorpay,
-} from '../lib/razorpay.ts';
-import {
   clearStorageBuckets,
+  createSignedScreenshotUrl,
+  deletePaymentQrCode,
   deleteStorageObjectsByUrls,
+  uploadPaymentQrCode,
   uploadPublicAsset,
 } from '../lib/storage.ts';
 import {
@@ -33,12 +34,15 @@ import {
   serializeChatMessage,
   serializeCommission,
   serializeInvestment,
+  serializeManualPayment,
+  serializePaymentAuditLog,
   serializePlan,
   serializeProperty,
   serializeRechargeOrder,
   serializeReferral,
   serializeScratchCard,
   serializeTransaction,
+  serializeUpiBank,
   serializeUser,
   serializeUserNotification,
   serializeWithdrawal,
@@ -263,6 +267,7 @@ export function registerAdminRoutes(app: Hono) {
       usersRes,
       invRes,
       recRes,
+      manualPayRes,
       wdRes,
       txRes,
       recentTxRes,
@@ -270,6 +275,7 @@ export function registerAdminRoutes(app: Hono) {
       sb.from('users').select('id, status, created_at').eq('role', 'user'),
       sb.from('investments').select('id, status, invested_amount, created_at'),
       sb.from('recharge_orders').select('amount, status, created_at').eq('status', 'paid'),
+      sb.from('manual_payments').select('amount, status, verified_at, created_at').in('status', ['verified', 'pending']),
       sb.from('withdrawals').select('amount, status, created_at'),
       sb
         .from('transactions')
@@ -310,8 +316,15 @@ export function registerAdminRoutes(app: Hono) {
     }
 
     const paidRecharges = recRes.data || [];
-    const totalRechargeCount = paidRecharges.length;
-    const totalRechargeAmount = paidRecharges.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const manualRows = manualPayRes.data || [];
+    const verifiedManual = manualRows.filter((m) => m.status === 'verified');
+    const pendingManual = manualRows.filter((m) => m.status === 'pending');
+    const totalRechargeCount = paidRecharges.length + verifiedManual.length;
+    const totalRechargeAmount =
+      paidRecharges.reduce((s, r) => s + Number(r.amount || 0), 0) +
+      verifiedManual.reduce((s, m) => s + Number(m.amount || 0), 0);
+    const pendingManualPaymentsCount = pendingManual.length;
+    const pendingManualPaymentsAmount = pendingManual.reduce((s, m) => s + Number(m.amount || 0), 0);
 
     const wds = wdRes.data || [];
     let totalWithdrawalsCount = 0;
@@ -342,6 +355,13 @@ export function registerAdminRoutes(app: Hono) {
       if (dt >= sixMonthsAgo) {
         const k = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
         monthRechargeMap.set(k, (monthRechargeMap.get(k) || 0) + Number(r.amount || 0));
+      }
+    }
+    for (const m of verifiedManual) {
+      const dt = new Date(m.verified_at || m.created_at);
+      if (dt >= sixMonthsAgo) {
+        const k = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+        monthRechargeMap.set(k, (monthRechargeMap.get(k) || 0) + Number(m.amount || 0));
       }
     }
 
@@ -427,6 +447,8 @@ export function registerAdminRoutes(app: Hono) {
         completedInvestmentsAmount,
         totalRechargeAmount,
         totalRechargeCount,
+        pendingManualPaymentsCount,
+        pendingManualPaymentsAmount,
         totalWithdrawalsAmount: totalWithdrawalAmount,
         totalWithdrawalsCount,
         pendingWithdrawalsCount,
@@ -1072,7 +1094,7 @@ export function registerAdminRoutes(app: Hono) {
     });
   });
 
-  // ---------------- RECHARGES ----------------
+  // ---------------- LEGACY RECHARGE ARCHIVE (READ-ONLY) ----------------
   app.get('/admin/recharges', async (c) => {
     const auth = await requireAdmin(c);
     if (auth.error) return auth.error;
@@ -1103,52 +1125,777 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ success: true, recharges });
   });
 
-  app.post('/admin/recharges/:id/verify-razorpay', async (c) => {
+  // ---------------- THREE-BANK UPI CONFIGURATION & SWITCHING ----------------
+  async function loadUpiBanksPayload() {
+    const sb = getSupabaseAdmin();
+    const [banksRes, settingsRes, paymentsRes] = await Promise.all([
+      sb.from('upi_bank_accounts').select('*').order('slot_number', { ascending: true }),
+      sb.from('payment_settings').select('*').eq('key', 'default').maybeSingle(),
+      sb.from('manual_payments').select('bank_account_id, slot_number, amount, status'),
+    ]);
+
+    const statsMap = new Map<
+      number,
+      { totalSubmissions: number; verifiedCount: number; pendingCount: number; totalReceived: number; pendingAmount: number }
+    >();
+    for (const p of paymentsRes.data || []) {
+      const slot = Number(p.slot_number || 0);
+      const cur = statsMap.get(slot) || {
+        totalSubmissions: 0,
+        verifiedCount: 0,
+        pendingCount: 0,
+        totalReceived: 0,
+        pendingAmount: 0,
+      };
+      const amt = Number(p.amount || 0);
+      cur.totalSubmissions += 1;
+      if (p.status === 'verified') {
+        cur.verifiedCount += 1;
+        cur.totalReceived += amt;
+      } else if (p.status === 'pending') {
+        cur.pendingCount += 1;
+        cur.pendingAmount += amt;
+      }
+      statsMap.set(slot, cur);
+    }
+
+    const activeBankId = settingsRes.data?.active_bank_id ? String(settingsRes.data.active_bank_id) : null;
+    const banks = (banksRes.data || []).map((b) =>
+      serializeUpiBank(b, { activeBankId, stats: statsMap.get(Number(b.slot_number)) || null })
+    );
+    const activeBank = banks.find((b) => b.isActive) || null;
+    return {
+      banks,
+      activeBank,
+      paymentSettings: {
+        activeBankId,
+        updatedBy: settingsRes.data?.updated_by ? String(settingsRes.data.updated_by) : null,
+        updatedAt: settingsRes.data?.updated_at || null,
+      },
+    };
+  }
+
+  app.get('/admin/upi-banks', async (c) => {
     const auth = await requireAdmin(c);
     if (auth.error) return auth.error;
-    if (!getRazorpayCredentials()) {
-      return c.json({ success: false, message: 'Razorpay credentials are not configured on the server.' }, 503);
+    const payload = await loadUpiBanksPayload();
+    return c.json({ success: true, ...payload });
+  });
+
+  app.put('/admin/upi-banks/:slot', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const slot = Number(c.req.param('slot'));
+    if (![1, 2, 3].includes(slot)) {
+      return c.json({ success: false, message: 'Bank slot must be 1, 2, or 3.' }, 400);
     }
-    const id = parseNumericId(c.req.param('id'));
-    if (!id) return c.json({ success: false, message: 'Recharge order not found.' }, 404);
 
-    const sb = getSupabaseAdmin();
-    const { data: orderRow } = await sb.from('recharge_orders').select('*').eq('id', id).maybeSingle();
-    if (!orderRow) return c.json({ success: false, message: 'Recharge order not found.' }, 404);
+    const body = await c.req.json().catch(() => ({}));
+    const displayName = String(body.displayName ?? `Bank ${slot}`).trim();
+    const bankName = String(body.bankName ?? '').trim();
+    const accountHolder = String(body.accountHolder ?? '').trim();
+    const upiId = String(body.upiId ?? '').trim();
+    const isEnabled = body.isEnabled === undefined ? undefined : Boolean(body.isEnabled);
 
-    const result = await reconcileRechargeOrderWithRazorpay(orderRow, {
-      reconciledByAdminId: Number(auth.admin.id),
-    });
-
-    if (!result.ok) {
+    if (displayName.length < 2) {
+      return c.json({ success: false, message: 'Account display name is required.' }, 400);
+    }
+    if (upiId && !isValidUpiId(upiId)) {
+      return c.json({ success: false, message: 'Enter a valid UPI ID (e.g. merchant@okaxis).' }, 400);
+    }
+    if (isEnabled && (!bankName || !accountHolder || !upiId)) {
       return c.json(
         {
           success: false,
-          message: result.message,
-          paymentStatus: result.paymentStatus,
-          recharge: result.recharge || null,
+          message: 'Bank Name, Account Holder Name, and UPI ID are required before enabling a bank account.',
         },
-        Number(result.status || 400) as any
+        400
       );
     }
 
-    if (!result.alreadyPaid) {
-      await logAdminAction({
-        admin: auth.admin,
-        action: 'RECHARGE_VERIFIED_WITH_RAZORPAY',
-        targetType: 'RechargeOrder',
-        targetId: id,
-        summary: `Server-verified Razorpay payment ${result.paymentId} for ₹${result.recharge?.amount}`,
-        req: c.req.raw,
+    const sb = getSupabaseAdmin();
+    const { data: existing } = await sb
+      .from('upi_bank_accounts')
+      .select('*')
+      .eq('slot_number', slot)
+      .maybeSingle();
+    if (!existing) {
+      return c.json({ success: false, message: 'Bank slot not found.' }, 404);
+    }
+
+    const updates: Record<string, any> = {
+      display_name: displayName.slice(0, 60),
+      bank_name: bankName.slice(0, 80),
+      account_holder: accountHolder.slice(0, 80),
+      upi_id: upiId.slice(0, 80),
+    };
+    if (isEnabled !== undefined) {
+      updates.is_enabled = isEnabled;
+    }
+
+    const { data: updated, error } = await sb
+      .from('upi_bank_accounts')
+      .update(updates)
+      .eq('slot_number', slot)
+      .select('*')
+      .single();
+
+    if (error || !updated) {
+      return c.json({ success: false, message: error?.message || 'Unable to save bank configuration.' }, 400);
+    }
+
+    let clearedActive = false;
+    if (updated.is_enabled === false || !updated.upi_id || !updated.bank_name) {
+      const { data: settingsRow } = await sb
+        .from('payment_settings')
+        .select('id, active_bank_id')
+        .eq('key', 'default')
+        .maybeSingle();
+      if (settingsRow && String(settingsRow.active_bank_id) === String(updated.id)) {
+        await sb
+          .from('payment_settings')
+          .update({ active_bank_id: null, updated_by: Number(auth.admin.id) })
+          .eq('id', settingsRow.id);
+        clearedActive = true;
+      }
+    }
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'UPI_BANK_CONFIG_UPDATED',
+      targetType: 'UpiBankAccount',
+      targetId: updated.id,
+      summary: `Updated ${updated.display_name} (${updated.bank_name || 'Unset'} · ${updated.upi_id || 'No UPI'})`,
+      details: { slot, isEnabled: updated.is_enabled, clearedActive },
+      req: c.req.raw,
+    });
+
+    const payload = await loadUpiBanksPayload();
+    return c.json({
+      success: true,
+      message: clearedActive
+        ? `${updated.display_name} updated and unset as active bank because it is disabled.`
+        : `${updated.display_name} configuration saved.`,
+      ...payload,
+    });
+  });
+
+  app.post('/admin/upi-banks/:slot/qr', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const slot = Number(c.req.param('slot'));
+    if (![1, 2, 3].includes(slot)) {
+      return c.json({ success: false, message: 'Bank slot must be 1, 2, or 3.' }, 400);
+    }
+
+    const form = await c.req.parseBody();
+    const file = form['file'] || form['qr'] || form['image'];
+    if (!(file instanceof File)) {
+      return c.json({ success: false, message: 'No QR code image uploaded.' }, 400);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: existing } = await sb
+      .from('upi_bank_accounts')
+      .select('*')
+      .eq('slot_number', slot)
+      .maybeSingle();
+    if (!existing) {
+      return c.json({ success: false, message: 'Bank slot not found.' }, 404);
+    }
+
+    let uploaded;
+    try {
+      uploaded = await uploadPaymentQrCode({ file, slotNumber: slot });
+    } catch (err: any) {
+      return c.json({ success: false, message: err?.message || 'QR upload failed.' }, 400);
+    }
+
+    if (existing.qr_image_path && existing.qr_image_path !== uploaded.path) {
+      await deletePaymentQrCode(existing.qr_image_path);
+    }
+
+    const { data: updated, error } = await sb
+      .from('upi_bank_accounts')
+      .update({ qr_image_path: uploaded.path })
+      .eq('slot_number', slot)
+      .select('*')
+      .single();
+
+    if (error || !updated) {
+      return c.json({ success: false, message: 'Failed to save QR image path.' }, 500);
+    }
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'UPI_BANK_QR_UPLOADED',
+      targetType: 'UpiBankAccount',
+      targetId: updated.id,
+      summary: `Uploaded/replaced UPI QR code for ${updated.display_name}`,
+      req: c.req.raw,
+    });
+
+    const payload = await loadUpiBanksPayload();
+    return c.json({
+      success: true,
+      message: `QR code updated for ${updated.display_name}.`,
+      ...payload,
+    });
+  });
+
+  app.post('/admin/upi-banks/:slot/activate', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const slot = Number(c.req.param('slot'));
+    if (![1, 2, 3].includes(slot)) {
+      return c.json({ success: false, message: 'Bank slot must be 1, 2, or 3.' }, 400);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: res, error } = await sb.rpc('rpc_switch_active_upi_bank', {
+      p_slot_number: slot,
+      p_admin_id: Number(auth.admin.id),
+    });
+
+    if (error) {
+      return c.json({ success: false, message: error.message || 'Unable to switch active bank.' }, 500);
+    }
+    if (!res?.ok) {
+      return c.json(
+        { success: false, message: res?.message || 'Unable to activate bank.' },
+        Number(res?.status || 400) as any
+      );
+    }
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'ACTIVE_UPI_BANK_SWITCHED',
+      targetType: 'PaymentSettings',
+      targetId: res.bank?.id,
+      summary: `Switched Active Payment Account to ${res.bank?.display_name} (${res.bank?.bank_name} · ${res.bank?.upi_id})`,
+      details: { slotNumber: slot, bankId: res.bank?.id, upiId: res.bank?.upi_id },
+      req: c.req.raw,
+    });
+
+    const payload = await loadUpiBanksPayload();
+    return c.json({
+      success: true,
+      message: `Active Payment Account switched to ${res.bank?.display_name} (${res.bank?.bank_name}). All new user payments will now route here.`,
+      ...payload,
+    });
+  });
+
+  // ---------------- MANUAL UPI PAYMENT VERIFICATION ----------------
+  app.get('/admin/manual-payments', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+
+    const status = String(c.req.query('status') || 'all');
+    const bankFilter = String(c.req.query('bankId') || 'all');
+    const datePreset = String(c.req.query('datePreset') || 'all');
+    const customFrom = String(c.req.query('from') || '');
+    const customTo = String(c.req.query('to') || '');
+    const search = String(c.req.query('search') || '').trim().toLowerCase();
+
+    const sb = getSupabaseAdmin();
+    const { fromIso, toIso } = computeAnalyticsDateRange({
+      preset: datePreset,
+      from: customFrom,
+      to: customTo,
+    });
+
+    let query = sb
+      .from('manual_payments')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (['pending', 'verified', 'rejected'].includes(status)) {
+      query = query.eq('status', status);
+    }
+    if (bankFilter !== 'all') {
+      if (['slot1', 'slot2', 'slot3'].includes(bankFilter)) {
+        query = query.eq('slot_number', Number(bankFilter.replace('slot', '')));
+      } else {
+        const numericBankId = parseNumericId(bankFilter);
+        if (numericBankId) query = query.eq('bank_account_id', numericBankId);
+      }
+    }
+    if (fromIso) query = query.gte('created_at', fromIso);
+    if (toIso) query = query.lte('created_at', toIso);
+
+    const [{ data: rows }, banksPayload, countsRes] = await Promise.all([
+      query,
+      loadUpiBanksPayload(),
+      sb.from('manual_payments').select('status, amount'),
+    ]);
+
+    const userIds = (rows || []).flatMap((r) => [r.user_id, r.verified_by]).filter(Boolean);
+    const uMap = await fetchUsersMap(userIds);
+    const signedUrls = await Promise.all(
+      (rows || []).map((r) =>
+        r.screenshot_path ? createSignedScreenshotUrl(r.screenshot_path, 3600) : Promise.resolve('')
+      )
+    );
+
+    let payments = (rows || []).map((r, idx) =>
+      serializeManualPayment(
+        {
+          ...r,
+          user: uMap.get(Number(r.user_id)),
+          verified_by_admin: r.verified_by ? uMap.get(Number(r.verified_by)) : null,
+        },
+        {
+          includeUser: true,
+          screenshotUrl: signedUrls[idx] || '',
+        }
+      )
+    );
+
+    if (search) {
+      payments = payments.filter((p) => {
+        const u = typeof p.userId === 'object' ? p.userId : null;
+        return (
+          p.transactionId?.toLowerCase().includes(search) ||
+          p.utrNumber?.toLowerCase().includes(search) ||
+          p.receivingUpiId?.toLowerCase().includes(search) ||
+          p.bankName?.toLowerCase().includes(search) ||
+          p.planName?.toLowerCase().includes(search) ||
+          String(p.userNumericId).includes(search) ||
+          u?.fullName?.toLowerCase().includes(search) ||
+          u?.mobileNumber?.includes(search)
+        );
       });
+    }
+
+    const summary = { all: 0, pending: 0, verified: 0, rejected: 0, pendingAmount: 0, verifiedAmount: 0 };
+    for (const cRow of countsRes.data || []) {
+      const amt = Number(cRow.amount || 0);
+      summary.all += 1;
+      if (cRow.status === 'pending') {
+        summary.pending += 1;
+        summary.pendingAmount += amt;
+      } else if (cRow.status === 'verified') {
+        summary.verified += 1;
+        summary.verifiedAmount += amt;
+      } else if (cRow.status === 'rejected') {
+        summary.rejected += 1;
+      }
     }
 
     return c.json({
       success: true,
-      message: result.alreadyPaid
-        ? 'Order is already verified and credited.'
-        : `Verified Razorpay payment ${result.paymentId} and credited ₹${result.recharge?.amount}.`,
-      recharge: result.recharge,
+      payments,
+      summary,
+      banks: banksPayload.banks,
+    });
+  });
+
+  app.get('/admin/manual-payments/:id', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const id = parseNumericId(c.req.param('id'));
+    if (!id) return c.json({ success: false, message: 'Payment record not found.' }, 404);
+
+    const sb = getSupabaseAdmin();
+    const { data: row } = await sb.from('manual_payments').select('*').eq('id', id).maybeSingle();
+    if (!row) return c.json({ success: false, message: 'Payment record not found.' }, 404);
+
+    const [logsRes, screenshotUrl, uMap] = await Promise.all([
+      sb.from('payment_audit_logs').select('*').eq('payment_id', id).order('created_at', { ascending: false }),
+      row.screenshot_path ? createSignedScreenshotUrl(row.screenshot_path, 3600) : Promise.resolve(''),
+      fetchUsersMap([row.user_id, row.verified_by]),
+    ]);
+
+    return c.json({
+      success: true,
+      payment: serializeManualPayment(
+        {
+          ...row,
+          user: uMap.get(Number(row.user_id)),
+          verified_by_admin: row.verified_by ? uMap.get(Number(row.verified_by)) : null,
+        },
+        {
+          includeUser: true,
+          screenshotUrl,
+          auditLogs: (logsRes.data || []).map(serializePaymentAuditLog),
+        }
+      ),
+    });
+  });
+
+  app.post('/admin/manual-payments/:id/approve', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const id = parseNumericId(c.req.param('id'));
+    if (!id) return c.json({ success: false, message: 'Payment record not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    if (
+      !body.confirmedBankCredit ||
+      !body.confirmedUtr ||
+      !body.confirmedAmount ||
+      !body.confirmedAccount
+    ) {
+      return c.json(
+        {
+          success: false,
+          message:
+            'Independent bank statement verification checklist (Bank Credit, UTR, Amount, Receiving Account) must be confirmed before approval.',
+        },
+        400
+      );
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: mpRow } = await sb.from('manual_payments').select('user_id, plan_id').eq('id', id).maybeSingle();
+    let priorInvestmentsCount = 0;
+    if (mpRow?.plan_id) {
+      const { count } = await sb
+        .from('investments')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', mpRow.user_id);
+      priorInvestmentsCount = Number(count || 0);
+    }
+
+    const rules = await getPlatformRules();
+    const { data: res, error } = await sb.rpc('rpc_approve_manual_payment', {
+      p_payment_id: id,
+      p_admin_id: Number(auth.admin.id),
+      p_note: String(body.note || '').trim(),
+      p_flat_commission: Number(rules.commissionSettings.flatCommissionAmount ?? 15),
+      p_min_deposit: Number(rules.minDepositAmount ?? 250),
+      p_require_admin_approval: Boolean(rules.commissionSettings.requireAdminApproval),
+      p_commission_mode: String(rules.commissionSettings.mode || 'flat_deposit'),
+    });
+
+    if (error) {
+      return c.json({ success: false, message: error.message || 'Verification failed.' }, 500);
+    }
+    if (!res?.ok) {
+      return c.json(
+        { success: false, message: res?.message || 'Unable to verify payment.' },
+        Number(res?.status || 400) as any
+      );
+    }
+
+    if (res.planActivated && priorInvestmentsCount === 0 && res.investment?.id) {
+      const expiryDays = rules.scratchCardSettings.expiryDays || BUSINESS_RULES.SCRATCH_CARD.EXPIRY_DAYS;
+      const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString();
+      await sb.from('scratch_cards').insert({
+        user_id: Number(res.payment.user_id),
+        title: 'First Property Investment Milestone',
+        subtitle: 'Congratulations on activating your first property allocation!',
+        source_type: 'investment_milestone',
+        reward_amount: rules.scratchCardSettings.milestoneBonus ?? BUSINESS_RULES.SCRATCH_CARD.MILESTONE_BONUS,
+        expires_at: expiresAt,
+        issue_date_key: String(res.investment.id),
+      });
+    }
+
+    const payment = serializeManualPayment(res.payment);
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'MANUAL_PAYMENT_APPROVED',
+      targetType: 'ManualPayment',
+      targetId: id,
+      summary: `Independently verified & approved ${payment.transactionId} (₹${payment.amount}, UTR ${payment.utrNumber}) on ${payment.bankName}${res.planActivated ? ` + Activated plan ${payment.planName}` : ''}`,
+      details: {
+        amount: payment.amount,
+        utrNumber: payment.utrNumber,
+        bankName: payment.bankName,
+        receivingUpiId: payment.receivingUpiId,
+        planActivated: Boolean(res.planActivated),
+      },
+      req: c.req.raw,
+    });
+
+    return c.json({
+      success: true,
+      message: res.planActivated
+        ? `Payment ${payment.transactionId} verified & plan "${payment.planName}" activated!`
+        : `Payment ${payment.transactionId} verified & ₹${payment.amount.toLocaleString('en-IN')} credited to wallet.`,
+      payment,
+      planActivated: Boolean(res.planActivated),
+    });
+  });
+
+  app.post('/admin/manual-payments/:id/reject', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const id = parseNumericId(c.req.param('id'));
+    if (!id) return c.json({ success: false, message: 'Payment record not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 3) {
+      return c.json({ success: false, message: 'Please provide a clear rejection reason.' }, 400);
+    }
+
+    const sb = getSupabaseAdmin();
+    const { data: res, error } = await sb.rpc('rpc_reject_manual_payment', {
+      p_payment_id: id,
+      p_admin_id: Number(auth.admin.id),
+      p_reason: reason,
+    });
+
+    if (error) {
+      return c.json({ success: false, message: error.message || 'Rejection failed.' }, 500);
+    }
+    if (!res?.ok) {
+      return c.json(
+        { success: false, message: res?.message || 'Unable to reject payment.' },
+        Number(res?.status || 400) as any
+      );
+    }
+
+    const payment = serializeManualPayment(res.payment);
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'MANUAL_PAYMENT_REJECTED',
+      targetType: 'ManualPayment',
+      targetId: id,
+      summary: `Rejected ${payment.transactionId} (₹${payment.amount}, UTR ${payment.utrNumber}): ${reason}`,
+      details: { amount: payment.amount, utrNumber: payment.utrNumber, reason },
+      req: c.req.raw,
+    });
+
+    return c.json({
+      success: true,
+      message: `Payment ${payment.transactionId} rejected. No wallet credit was issued.`,
+      payment,
+    });
+  });
+
+  app.post('/admin/manual-payments/:id/keep-pending', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+    const id = parseNumericId(c.req.param('id'));
+    if (!id) return c.json({ success: false, message: 'Payment record not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const note = String(body.note || 'Kept pending for secondary bank statement reconciliation.').trim();
+    const sb = getSupabaseAdmin();
+    const { data: row } = await sb
+      .from('manual_payments')
+      .select('*')
+      .eq('id', id)
+      .eq('status', 'pending')
+      .maybeSingle();
+
+    if (!row) {
+      return c.json({ success: false, message: 'Pending payment record not found.' }, 404);
+    }
+
+    const { data: updated } = await sb
+      .from('manual_payments')
+      .update({ admin_note: note })
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    await sb.from('payment_audit_logs').insert({
+      payment_id: id,
+      admin_id: Number(auth.admin.id),
+      actor_role: 'admin',
+      action: 'KEPT_PENDING',
+      previous_status: 'pending',
+      new_status: 'pending',
+      note,
+    });
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'MANUAL_PAYMENT_KEPT_PENDING',
+      targetType: 'ManualPayment',
+      targetId: id,
+      summary: `Kept ${row.transaction_id} pending with note: ${note}`,
+      req: c.req.raw,
+    });
+
+    return c.json({
+      success: true,
+      message: `Payment ${row.transaction_id} kept pending.`,
+      payment: serializeManualPayment(updated),
+    });
+  });
+
+  // ---------------- BANK-WISE COLLECTION ANALYTICS DASHBOARD ----------------
+  app.get('/admin/bank-collections', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+
+    const bankParam = String(c.req.query('bankId') || 'all');
+    const preset = String(c.req.query('preset') || 'all');
+    const customFrom = String(c.req.query('from') || '');
+    const customTo = String(c.req.query('to') || '');
+
+    let filterBankId: number | null = null;
+    const sb = getSupabaseAdmin();
+    if (bankParam !== 'all') {
+      if (['slot1', 'slot2', 'slot3'].includes(bankParam)) {
+        const slotNum = Number(bankParam.replace('slot', ''));
+        const { data: slotRow } = await sb
+          .from('upi_bank_accounts')
+          .select('id')
+          .eq('slot_number', slotNum)
+          .maybeSingle();
+        if (slotRow?.id) filterBankId = Number(slotRow.id);
+      } else {
+        filterBankId = parseNumericId(bankParam);
+      }
+    }
+
+    const { fromIso, toIso } = computeAnalyticsDateRange({ preset, from: customFrom, to: customTo });
+    const { data: agg, error } = await sb.rpc('rpc_admin_bank_collection_analytics', {
+      p_bank_id: filterBankId,
+      p_from: fromIso,
+      p_to: toIso,
+      p_tz: 'Asia/Kolkata',
+    });
+
+    if (error) {
+      return c.json({ success: false, message: error.message || 'Unable to compute bank analytics.' }, 500);
+    }
+
+    const bankCards = Array.isArray(agg?.bankCards) ? agg.bankCards : [];
+    const overall = agg?.overall || {};
+    const tableRows = filterBankId ? bankCards.filter((b: any) => Number(b.bankId) === filterBankId) : bankCards;
+
+    const bankComparison = bankCards.map((b: any) => ({
+      bankLabel: b.bankName ? `${b.displayName} (${b.bankName})` : b.displayName,
+      displayName: b.displayName,
+      bankName: b.bankName || 'Unconfigured',
+      slotNumber: b.slotNumber,
+      verified: Number(b.totalReceived || 0),
+      pending: Number(b.pendingAmount || 0),
+      rejected: Number(b.rejectedAmount || 0),
+      submissions: Number(b.totalSubmissions || 0),
+    }));
+
+    const statusBreakdown = [
+      {
+        status: 'Verified',
+        count: Number(overall.totalVerifiedCount || 0),
+        amount: Number(overall.totalCollection || 0),
+      },
+      {
+        status: 'Pending',
+        count: Number(overall.totalPendingCount || 0),
+        amount: Number(overall.totalPendingAmount || 0),
+      },
+      {
+        status: 'Rejected',
+        count: Number(overall.totalRejectedCount || 0),
+        amount: Number(overall.totalRejectedAmount || 0),
+      },
+    ];
+
+    return c.json({
+      success: true,
+      filters: {
+        bankId: filterBankId ? String(filterBankId) : 'all',
+        preset,
+        from: customFrom,
+        to: customTo,
+      },
+      activeBankId: agg?.activeBankId || null,
+      bankCards,
+      tableRows,
+      overall,
+      charts: {
+        bankComparison,
+        dailyCollection: Array.isArray(agg?.dailyCollection) ? agg.dailyCollection : [],
+        monthlyTrend: Array.isArray(agg?.monthlyTrend) ? agg.monthlyTrend : [],
+        statusBreakdown,
+      },
+    });
+  });
+
+  app.get('/admin/bank-collections/export', async (c) => {
+    const auth = await requireAdmin(c);
+    if (auth.error) return auth.error;
+
+    const bankParam = String(c.req.query('bankId') || 'all');
+    const preset = String(c.req.query('preset') || 'all');
+    const customFrom = String(c.req.query('from') || '');
+    const customTo = String(c.req.query('to') || '');
+
+    let filterBankId: number | null = null;
+    const sb = getSupabaseAdmin();
+    if (bankParam !== 'all') {
+      if (['slot1', 'slot2', 'slot3'].includes(bankParam)) {
+        const slotNum = Number(bankParam.replace('slot', ''));
+        const { data: slotRow } = await sb
+          .from('upi_bank_accounts')
+          .select('id')
+          .eq('slot_number', slotNum)
+          .maybeSingle();
+        if (slotRow?.id) filterBankId = Number(slotRow.id);
+      } else {
+        filterBankId = parseNumericId(bankParam);
+      }
+    }
+
+    const { fromIso, toIso } = computeAnalyticsDateRange({ preset, from: customFrom, to: customTo });
+    let query = sb
+      .from('manual_payments')
+      .select('id, bank_name, bank_display_name, transaction_id, user_id, amount, utr_number, created_at, verified_at, status')
+      .order('created_at', { ascending: false })
+      .limit(2000);
+    if (filterBankId) query = query.eq('bank_account_id', filterBankId);
+
+    const { data: list } = await query;
+    const fromMs = fromIso ? new Date(fromIso).getTime() : null;
+    const toMs = toIso ? new Date(toIso).getTime() : null;
+
+    const filteredRows = (list || []).filter((r) => {
+      const effectiveIso = r.status === 'verified' ? r.verified_at || r.created_at : r.created_at;
+      const effMs = new Date(effectiveIso).getTime();
+      if (fromMs !== null && effMs < fromMs) return false;
+      if (toMs !== null && effMs > toMs) return false;
+      return true;
+    });
+
+    const headers = [
+      'Bank Name',
+      'Transaction ID',
+      'User ID',
+      'Payment Amount',
+      'UTR',
+      'Submission Date',
+      'Verification Date',
+      'Payment Status',
+    ];
+    const rows = filteredRows.map((r) => [
+      r.bank_name ? `${r.bank_display_name || ''} (${r.bank_name})`.trim() : r.bank_display_name || '',
+      r.transaction_id,
+      r.user_id,
+      r.amount,
+      r.utr_number,
+      r.created_at,
+      r.verified_at || '',
+      r.status,
+    ]);
+
+    const csv = [headers.map(escapeCsv).join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join('\n');
+
+    await logAdminAction({
+      admin: auth.admin,
+      action: 'CSV_REPORT_EXPORTED',
+      targetType: 'BankCollectionReport',
+      summary: `Exported bank collection CSV (${rows.length} rows)`,
+      details: { bankId: filterBankId || 'all', preset },
+      req: c.req.raw,
+    });
+
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="propvault_bank_collections_report.csv"',
+        'Access-Control-Allow-Origin': '*',
+      },
     });
   });
 
@@ -2637,6 +3384,32 @@ export function registerAdminRoutes(app: Hono) {
           r.created_at,
         ];
       });
+    } else if (type === 'manual_payments' || type === 'bank_collections') {
+      const { data: list } = await sb
+        .from('manual_payments')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(2000);
+      headers = [
+        'Bank Name',
+        'Transaction ID',
+        'User ID',
+        'Payment Amount',
+        'UTR',
+        'Submission Date',
+        'Verification Date',
+        'Payment Status',
+      ];
+      rows = (list || []).map((r) => [
+        r.bank_name ? `${r.bank_display_name || ''} (${r.bank_name})`.trim() : r.bank_display_name || '',
+        r.transaction_id,
+        r.user_id,
+        r.amount,
+        r.utr_number,
+        r.created_at,
+        r.verified_at || '',
+        r.status,
+      ]);
     } else {
       const { data: list } = await sb
         .from('transactions')
@@ -2716,10 +3489,11 @@ export function registerAdminRoutes(app: Hono) {
       return c.json({ success: false, message: 'Administrator accounts cannot be deleted.' }, 403);
     }
 
-    const [{ data: convRows }, { data: wdProofs }, { data: userInvs }] = await Promise.all([
+    const [{ data: convRows }, { data: wdProofs }, { data: userInvs }, { data: mpProofs }] = await Promise.all([
       sb.from('chat_conversations').select('id').eq('user_id', userId),
       sb.from('withdrawals').select('payment_proof_url').eq('user_id', userId),
       sb.from('investments').select('plan_id').eq('user_id', userId),
+      sb.from('manual_payments').select('screenshot_path').eq('user_id', userId),
     ]);
 
     const convIds = (convRows || []).map((r) => Number(r.id)).filter(Boolean);
@@ -2734,6 +3508,10 @@ export function registerAdminRoutes(app: Hono) {
     }
     const proofUrls = (wdProofs || []).map((w) => w.payment_proof_url).filter(Boolean);
     await deleteStorageObjectsByUrls([...chatImgs, ...proofUrls]);
+    const screenshotKeys = (mpProofs || []).map((m) => m.screenshot_path).filter(Boolean);
+    if (screenshotKeys.length > 0) {
+      await sb.storage.from('payment-screenshots').remove(screenshotKeys).catch(() => {});
+    }
 
     const mustDelete = async (promise: PromiseLike<{ error: any }>, label: string) => {
       const { error } = await promise;
@@ -2766,6 +3544,8 @@ export function registerAdminRoutes(app: Hono) {
       await mustDelete(sb.from('withdrawals').delete().eq('user_id', userId), 'withdrawals');
       await mustDelete(sb.from('bank_accounts').delete().eq('user_id', userId), 'bank accounts');
       await mustDelete(sb.from('deposits').delete().eq('user_id', userId), 'deposits');
+      await mustDelete(sb.from('manual_payments').delete().eq('user_id', userId), 'manual payments');
+      await mustDelete(sb.from('upi_payment_intents').delete().eq('user_id', userId), 'payment intents');
       await mustDelete(sb.from('recharge_orders').delete().eq('user_id', userId), 'recharge orders');
 
       const planCounts = new Map<number, number>();
@@ -2871,6 +3651,9 @@ export function registerAdminRoutes(app: Hono) {
       await mustClear(sb.from('withdrawals').delete().gt('id', 0), 'withdrawals');
       await mustClear(sb.from('bank_accounts').delete().gt('id', 0), 'bank accounts');
       await mustClear(sb.from('deposits').delete().gt('id', 0), 'deposits');
+      await mustClear(sb.from('payment_audit_logs').delete().gt('id', 0), 'payment audit logs');
+      await mustClear(sb.from('manual_payments').delete().gt('id', 0), 'manual payments');
+      await mustClear(sb.from('upi_payment_intents').delete().gt('id', 0), 'payment intents');
       await mustClear(sb.from('recharge_orders').delete().gt('id', 0), 'recharge orders');
       await mustClear(sb.from('investments').delete().gt('id', 0), 'investments');
       await mustClear(sb.from('transactions').delete().gt('id', 0), 'transactions');
@@ -2901,7 +3684,7 @@ export function registerAdminRoutes(app: Hono) {
         'withdrawal counter'
       );
 
-      await clearStorageBuckets(['chat-images', 'withdrawal-proofs']);
+      await clearStorageBuckets(['chat-images', 'withdrawal-proofs', 'payment-screenshots']);
     } catch (err: any) {
       return c.json({ success: false, message: err?.message || 'Reset failed midway.' }, 500);
     }

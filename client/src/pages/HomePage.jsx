@@ -149,7 +149,7 @@ export default function HomePage() {
           <div className="flex items-center gap-2.5 min-w-0">
             <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" />
             <p className="text-xs font-semibold text-emerald-50 truncate">
-              Fractional property plans starting at ₹199 · Instant Razorpay UPI
+              Fractional property plans starting at ₹199 · Direct UPI Payments
             </p>
           </div>
           <Link
@@ -328,9 +328,9 @@ export default function HomePage() {
         loading={investing}
         onClose={() => setSelectedPlan(null)}
         onConfirm={handleConfirmInvest}
-        onGoRecharge={() => {
+        onGoRecharge={(targetPlan) => {
           setSelectedPlan(null);
-          navigate('/recharge');
+          navigate(targetPlan?._id ? `/recharge?planId=${targetPlan._id}` : '/recharge');
         }}
       />
     </AppShell>

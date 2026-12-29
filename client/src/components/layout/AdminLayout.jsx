@@ -20,6 +20,8 @@ import {
   MessageSquare,
   WalletCards,
   UserPlus,
+  QrCode,
+  BarChart3,
 } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -27,10 +29,12 @@ import { useToast } from '../../context/ToastContext';
 const NAV_ITEMS = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/admin/users', label: 'Users', icon: Users },
-  { to: '/admin/banks', label: 'Bank Accounts', icon: WalletCards },
+  { to: '/admin/upi-banks', label: 'UPI Receiving Banks', icon: QrCode },
+  { to: '/admin/payments', label: 'Payment Verification', icon: CreditCard },
+  { to: '/admin/bank-collections', label: 'Bank Collections', icon: BarChart3 },
+  { to: '/admin/banks', label: 'User Payout Banks', icon: WalletCards },
   { to: '/admin/properties', label: 'Properties', icon: Building2 },
   { to: '/admin/plans', label: 'Investment Plans', icon: Layers },
-  { to: '/admin/recharges', label: 'Recharges', icon: CreditCard },
   { to: '/admin/withdrawals', label: 'Withdrawals', icon: Landmark },
   { to: '/admin/support', label: 'Live Support', icon: MessageSquare },
   { to: '/admin/referrals', label: 'Referrals', icon: Share2 },

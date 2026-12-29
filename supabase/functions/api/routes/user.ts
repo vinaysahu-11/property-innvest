@@ -2,12 +2,12 @@ import { Hono } from 'jsr:@hono/hono@^4.7.0';
 import { getSupabaseAdmin } from '../lib/db.ts';
 import {
   BUSINESS_RULES,
-  calculateRechargeFees,
+  isValidUtrNumber,
   maskAccountNumber,
+  normalizeUtr,
   resolveDailyScheduleTiers,
   resolveUserRechargeRules,
   buildDailyScheduleState,
-  verifyRazorpaySignature,
 } from '../lib/pureLogic.mjs';
 import {
   comparePasswordSync,
@@ -21,11 +21,11 @@ import {
   settleMaturedInvestmentsForUser,
 } from '../lib/eligibility.ts';
 import {
-  createRazorpayOrder,
-  getRazorpayCredentials,
-  reconcileRechargeOrderWithRazorpay,
-} from '../lib/razorpay.ts';
-import { uploadPublicAsset } from '../lib/storage.ts';
+  createSignedScreenshotUrl,
+  deletePrivatePaymentScreenshot,
+  uploadPrivatePaymentScreenshot,
+  uploadPublicAsset,
+} from '../lib/storage.ts';
 import {
   serializeBankAccount,
   serializeBonusLedger,
@@ -34,10 +34,14 @@ import {
   serializeCommission,
   serializeDeposit,
   serializeInvestment,
+  serializeManualPayment,
+  serializePaymentIntent,
+  serializePlan,
   serializeRechargeOrder,
   serializeReferral,
   serializeScratchCard,
   serializeTransaction,
+  serializeUpiBank,
   serializeUser,
   serializeUserNotification,
   serializeWithdrawal,
@@ -599,17 +603,48 @@ export function registerUserRoutes(app: Hono) {
     });
   });
 
-  // ---------------- RECHARGE / RAZORPAY ----------------
+  // ---------------- MANUAL UPI PAYMENTS & RECHARGE ----------------
+  async function loadActiveReceivingBank() {
+    const sb = getSupabaseAdmin();
+    const { data: settings } = await sb
+      .from('payment_settings')
+      .select('active_bank_id, updated_at')
+      .eq('key', 'default')
+      .maybeSingle();
+    if (!settings?.active_bank_id) return null;
+    const { data: bank } = await sb
+      .from('upi_bank_accounts')
+      .select('*')
+      .eq('id', settings.active_bank_id)
+      .eq('is_enabled', true)
+      .maybeSingle();
+    if (!bank || !String(bank.upi_id || '').trim() || !String(bank.bank_name || '').trim()) {
+      return null;
+    }
+    return serializeUpiBank(bank, { activeBankId: settings.active_bank_id });
+  }
+
   app.get('/recharge/config', async (c) => {
     const auth = await requireUser(c);
     if (auth.error) return auth.error;
-    const rules = await getPlatformRules();
-    const creds = getRazorpayCredentials();
+    const sb = getSupabaseAdmin();
+    const [rules, activeBank, plansRes] = await Promise.all([
+      getPlatformRules(),
+      loadActiveReceivingBank(),
+      sb
+        .from('property_plans')
+        .select('*')
+        .eq('is_active', true)
+        .eq('is_archived', false)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+    ]);
     const rechargeLimits = resolveUserRechargeRules(auth.user, rules.minDepositAmount);
     return c.json({
       success: true,
-      razorpayConfigured: Boolean(creds),
-      keyId: creds ? creds.keyId : null,
+      manualUpiEnabled: true,
+      activeBank,
+      plans: (plansRes.data || []).map(serializePlan),
       rules: {
         ...BUSINESS_RULES.RECHARGE,
         MIN_AMOUNT: rechargeLimits.minAmount,
@@ -620,228 +655,288 @@ export function registerUserRoutes(app: Hono) {
     });
   });
 
+  app.get('/recharge/active-bank', async (c) => {
+    const auth = await requireUser(c);
+    if (auth.error) return auth.error;
+    const activeBank = await loadActiveReceivingBank();
+    return c.json({
+      success: true,
+      activeBank,
+    });
+  });
+
   app.get('/recharge/history', async (c) => {
     const auth = await requireUser(c);
     if (auth.error) return auth.error;
     const sb = getSupabaseAdmin();
-    const { data: rows } = await sb
-      .from('recharge_orders')
-      .select('*')
-      .eq('user_id', auth.user.id)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const [manualRes, intentRes, legacyRes] = await Promise.all([
+      sb
+        .from('manual_payments')
+        .select('*')
+        .eq('user_id', auth.user.id)
+        .order('created_at', { ascending: false })
+        .limit(100),
+      sb
+        .from('upi_payment_intents')
+        .select('*')
+        .eq('user_id', auth.user.id)
+        .eq('status', 'initiated')
+        .order('created_at', { ascending: false })
+        .limit(5),
+      sb
+        .from('recharge_orders')
+        .select('*')
+        .eq('user_id', auth.user.id)
+        .order('created_at', { ascending: false })
+        .limit(50),
+    ]);
+
+    const manualRows = manualRes.data || [];
+    const signedUrls = await Promise.all(
+      manualRows.map((m) =>
+        m.screenshot_path ? createSignedScreenshotUrl(m.screenshot_path, 3600) : Promise.resolve('')
+      )
+    );
+
+    const manualPayments = manualRows.map((m, idx) =>
+      serializeManualPayment(m, { screenshotUrl: signedUrls[idx] || '' })
+    );
+    const pendingIntents = (intentRes.data || []).map((i) => serializePaymentIntent(i));
+    const legacyOrders = (legacyRes.data || []).map((o) => serializeRechargeOrder(o));
+
     return c.json({
       success: true,
-      orders: (rows || []).map((o) => serializeRechargeOrder(o)),
+      manualPayments,
+      pendingIntents,
+      legacyOrders,
+      orders: legacyOrders,
     });
   });
 
-  app.post('/recharge/create-order', async (c) => {
+  app.post('/recharge/manual-requests', async (c) => {
     const auth = await requireUser(c);
     if (auth.error) return auth.error;
     const body = await c.req.json().catch(() => ({}));
-    const amount = Number(body.amount);
+    const rawPlanId = body.planId ? parseNumericId(body.planId) : null;
+    const rawAmount = Number(body.amount);
+
+    const sb = getSupabaseAdmin();
     const rules = await getPlatformRules();
     const rechargeLimits = resolveUserRechargeRules(auth.user, rules.minDepositAmount);
-    const MIN_AMOUNT = rechargeLimits.minAmount;
-    const MAX_AMOUNT = rechargeLimits.maxAmount;
-    const { CURRENCY } = BUSINESS_RULES.RECHARGE;
-    const roundedAmount = Math.round(amount);
 
-    if (
-      !Number.isFinite(amount) ||
-      amount < MIN_AMOUNT ||
-      roundedAmount < MIN_AMOUNT ||
-      (MAX_AMOUNT !== null && roundedAmount > MAX_AMOUNT)
-    ) {
+    let validatedAmount = Math.round(rawAmount);
+    if (rawPlanId) {
+      const { data: plan } = await sb
+        .from('property_plans')
+        .select('id, investment_amount, is_active, is_archived, total_units_available, units_sold')
+        .eq('id', rawPlanId)
+        .maybeSingle();
+      if (!plan || !plan.is_active || plan.is_archived) {
+        return c.json({ success: false, message: 'Selected property plan is not available.' }, 404);
+      }
+      if (Number(plan.units_sold || 0) >= Number(plan.total_units_available || 0)) {
+        return c.json({ success: false, message: 'All units for this plan are currently subscribed.' }, 409);
+      }
+      validatedAmount = Math.round(Number(plan.investment_amount || 0));
+    } else {
+      const MIN_AMOUNT = rechargeLimits.minAmount;
+      const MAX_AMOUNT = rechargeLimits.maxAmount;
+      if (
+        !Number.isFinite(rawAmount) ||
+        rawAmount < MIN_AMOUNT ||
+        validatedAmount < MIN_AMOUNT ||
+        (MAX_AMOUNT !== null && validatedAmount > MAX_AMOUNT)
+      ) {
+        return c.json(
+          {
+            success: false,
+            message:
+              MAX_AMOUNT === null
+                ? `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}.`
+                : `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}. Amount must be between ₹${MIN_AMOUNT.toLocaleString('en-IN')} and ₹${MAX_AMOUNT.toLocaleString('en-IN')}.`,
+          },
+          400
+        );
+      }
+    }
+
+    const requestCode = `REQ${Date.now().toString().slice(-8)}${Math.floor(100 + Math.random() * 899)}`;
+    const { data: rpcRes, error } = await sb.rpc('rpc_create_upi_payment_intent', {
+      p_user_id: Number(auth.user.id),
+      p_amount: validatedAmount,
+      p_plan_id: rawPlanId,
+      p_request_code: requestCode,
+    });
+
+    if (error) {
+      return c.json({ success: false, message: error.message || 'Unable to initiate UPI payment.' }, 500);
+    }
+    if (!rpcRes?.ok) {
       return c.json(
-        {
-          success: false,
-          message:
-            MAX_AMOUNT === null
-              ? `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}.`
-              : `Minimum deposit is ₹${MIN_AMOUNT.toLocaleString('en-IN')}. Recharge amount must be between ₹${MIN_AMOUNT.toLocaleString('en-IN')} and ₹${MAX_AMOUNT.toLocaleString('en-IN')}.`,
-        },
-        400
+        { success: false, message: rpcRes?.message || 'Unable to generate UPI payment request.' },
+        Number(rpcRes?.status || 400) as any
       );
     }
 
-    const breakdown = calculateRechargeFees(roundedAmount);
-    if (!Number.isSafeInteger(breakdown.payablePaise) || roundedAmount > 9999999999) {
-      return c.json({ success: false, message: 'Recharge amount exceeds supported transaction precision.' }, 400);
-    }
-    const receipt = `pv_${String(auth.user.id)}_${Date.now()}`;
-    const { order, keyId } = await createRazorpayOrder({
-      amountPaise: breakdown.payablePaise,
-      currency: CURRENCY,
-      receipt,
-      notes: {
-        userId: String(auth.user.id),
-        mobileNumber: auth.user.mobile_number,
-        walletCreditAmount: String(breakdown.amount),
-        transactionFee: String(breakdown.transactionFee),
-        gstAmount: String(breakdown.gstAmount),
-      },
-    });
-
-    const sb = getSupabaseAdmin();
-    const { data: rechargeRow, error } = await sb
-      .from('recharge_orders')
-      .insert({
-        user_id: Number(auth.user.id),
-        amount: breakdown.amount,
-        transaction_fee: breakdown.transactionFee,
-        gst_amount: breakdown.gstAmount,
-        total_fee: breakdown.totalFee,
-        payable_amount: breakdown.payableAmount,
-        currency: CURRENCY,
-        razorpay_order_id: order.id,
-        receipt,
-        status: 'created',
-      })
-      .select('*')
-      .single();
-
-    if (error || !rechargeRow) {
-      return c.json({ success: false, message: 'Could not persist recharge order.' }, 500);
+    const serializedIntent = serializePaymentIntent(rpcRes.intent);
+    if (serializedIntent.upiLinks?.standard) {
+      await sb
+        .from('upi_payment_intents')
+        .update({ upi_link: serializedIntent.upiLinks.standard })
+        .eq('id', rpcRes.intent.id);
     }
 
     return c.json(
       {
         success: true,
-        order: {
-          id: order.id,
-          amount: order.amount,
-          currency: order.currency,
-          receipt: order.receipt,
-        },
-        breakdown,
-        rechargeRecordId: String(rechargeRow.id),
-        keyId,
-        prefill: {
-          name: auth.user.full_name,
-          contact: `+91${auth.user.mobile_number}`,
-          email: `investor.${auth.user.mobile_number}@propvault.in`,
-        },
+        message: `Payment request ${serializedIntent.requestCode} locked to ${serializedIntent.bankName}. Complete payment and submit your UTR below.`,
+        intent: serializedIntent,
       },
       201
     );
   });
 
-  app.post('/recharge/verify', async (c) => {
+  app.post('/recharge/manual-requests/:id/cancel', async (c) => {
     const auth = await requireUser(c);
     if (auth.error) return auth.error;
-    const body = await c.req.json().catch(() => ({}));
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
-
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return c.json({ success: false, message: 'Incomplete Razorpay payment verification payload.' }, 400);
-    }
-
-    const creds = getRazorpayCredentials();
-    if (!creds) {
-      return c.json({ success: false, message: 'Razorpay credentials are not configured on the server.' }, 503);
-    }
-
-    const validSig = await verifyRazorpaySignature({
-      orderId: String(razorpay_order_id),
-      paymentId: String(razorpay_payment_id),
-      signature: String(razorpay_signature),
-      secret: creds.keySecret,
-    });
-
+    const intentId = parseNumericId(c.req.param('id'));
+    if (!intentId) return c.json({ success: false, message: 'Payment request not found.' }, 404);
     const sb = getSupabaseAdmin();
-    if (!validSig) {
-      await sb
-        .from('recharge_orders')
-        .update({ status: 'failed', failure_reason: 'Invalid Razorpay signature' })
-        .eq('razorpay_order_id', String(razorpay_order_id))
-        .eq('user_id', Number(auth.user.id))
-        .eq('status', 'created');
+    await sb
+      .from('upi_payment_intents')
+      .update({ status: 'cancelled' })
+      .eq('id', intentId)
+      .eq('user_id', Number(auth.user.id))
+      .eq('status', 'initiated');
+    return c.json({ success: true, message: 'Payment request cancelled.' });
+  });
+
+  app.post('/recharge/manual-payments', async (c) => {
+    const auth = await requireUser(c);
+    if (auth.error) return auth.error;
+
+    const form = await c.req.parseBody();
+    const intentId = parseNumericId(String(form['intentId'] || ''));
+    const rawUtr = String(form['utrNumber'] || '').trim();
+    const screenshot = form['screenshot'] || form['file'] || form['image'];
+
+    if (!intentId) {
       return c.json(
-        { success: false, message: 'Payment signature verification failed. Wallet was not credited.' },
+        { success: false, message: 'Active UPI payment request session is missing. Please initiate payment first.' },
         400
       );
     }
 
-    const rules = await getPlatformRules();
-    const { data: res, error } = await sb.rpc('rpc_verify_recharge_and_credit', {
-      p_order_id: String(razorpay_order_id),
-      p_payment_id: String(razorpay_payment_id),
-      p_signature: String(razorpay_signature),
-      p_flat_commission: Number(rules.commissionSettings.flatCommissionAmount ?? 15),
-      p_min_deposit: Number(rules.minDepositAmount ?? 250),
-      p_require_admin_approval: Boolean(rules.commissionSettings.requireAdminApproval),
-      p_commission_mode: String(rules.commissionSettings.mode || 'flat_deposit'),
-      p_reconciled_by_admin: null,
-    });
-
-    if (error) {
-      return c.json({ success: false, message: error.message || 'Verification failed.' }, 500);
-    }
-    if (!res?.ok) {
-      return c.json(
-        { success: false, message: res?.message || 'Unable to verify payment.' },
-        Number(res?.status || 400) as any
-      );
-    }
-
-    const order = serializeRechargeOrder(res.order);
-    return c.json({
-      success: true,
-      message: `₹${order.amount.toLocaleString('en-IN')} verified and credited to your wallet.`,
-      walletBalance: Number(res.walletBalance || 0),
-      order,
-    });
-  });
-
-  app.post('/recharge/orders/:orderId/sync', async (c) => {
-    const auth = await requireUser(c);
-    if (auth.error) return auth.error;
-    const orderId = String(c.req.param('orderId') || '').trim();
-    if (!orderId) {
-      return c.json({ success: false, message: 'Razorpay order ID is required.' }, 400);
-    }
-
-    const sb = getSupabaseAdmin();
-    const { data: orderRow } = await sb
-      .from('recharge_orders')
-      .select('*')
-      .eq('razorpay_order_id', orderId)
-      .eq('user_id', Number(auth.user.id))
-      .maybeSingle();
-
-    if (!orderRow) {
-      return c.json({ success: false, message: 'Recharge order not found.' }, 404);
-    }
-
-    const body = await c.req.json().catch(() => ({}));
-    const result = await reconcileRechargeOrderWithRazorpay(orderRow, {
-      fallbackFailure: body.failureMeta || null,
-    });
-
-    if (!result.ok) {
+    if (!isValidUtrNumber(rawUtr)) {
       return c.json(
         {
           success: false,
-          message: result.message,
-          paymentStatus: result.paymentStatus,
-          code: (result as any).code || null,
-          isDomainMismatch: Boolean((result as any).isDomainMismatch),
-          reason: (result as any).reason || '',
-          order: result.recharge || null,
+          message: 'Please enter a valid 6–35 character alphanumeric UTR / UPI Reference Number.',
         },
-        Number(result.status || 400) as any
+        400
       );
     }
 
-    return c.json({
-      success: true,
-      alreadyPaid: Boolean(result.alreadyPaid),
-      message: result.message,
-      walletBalance: result.walletBalance,
-      order: result.recharge,
+    if (!(screenshot instanceof File)) {
+      return c.json(
+        { success: false, message: 'Please upload a valid payment confirmation screenshot (JPG, PNG, or WEBP).' },
+        400
+      );
+    }
+
+    const normalizedUtr = normalizeUtr(rawUtr);
+    const sb = getSupabaseAdmin();
+
+    // Fast duplicate check prior to storing screenshot
+    const [{ data: intentRow }, { data: dupPayment }, { data: dupDeposit }] = await Promise.all([
+      sb
+        .from('upi_payment_intents')
+        .select('id, status')
+        .eq('id', intentId)
+        .eq('user_id', Number(auth.user.id))
+        .maybeSingle(),
+      sb
+        .from('manual_payments')
+        .select('id, status')
+        .eq('normalized_utr', normalizedUtr)
+        .in('status', ['pending', 'verified'])
+        .maybeSingle(),
+      sb
+        .from('deposits')
+        .select('id')
+        .eq('normalized_utr', normalizedUtr)
+        .maybeSingle(),
+    ]);
+
+    if (!intentRow) {
+      return c.json({ success: false, message: 'Payment request session not found.' }, 404);
+    }
+    if (intentRow.status !== 'initiated') {
+      return c.json(
+        {
+          success: false,
+          message:
+            intentRow.status === 'submitted'
+              ? 'This payment request has already been submitted.'
+              : 'This payment request was cancelled. Please initiate a new request.',
+        },
+        409
+      );
+    }
+    if (dupPayment || dupDeposit) {
+      return c.json(
+        {
+          success: false,
+          message: `UTR ${rawUtr} has already been submitted or verified in the system.`,
+        },
+        409
+      );
+    }
+
+    let uploadedPath = '';
+    try {
+      const uploaded = await uploadPrivatePaymentScreenshot({
+        userId: auth.user.id,
+        file: screenshot,
+        prefix: `utr_${normalizedUtr.slice(-6)}`,
+      });
+      uploadedPath = uploaded.path;
+    } catch (err: any) {
+      return c.json({ success: false, message: err?.message || 'Screenshot upload failed.' }, 400);
+    }
+
+    const txnId = `UPI${Date.now().toString().slice(-8)}${Math.floor(1000 + Math.random() * 8999)}`;
+    const { data: rpcRes, error } = await sb.rpc('rpc_submit_manual_payment', {
+      p_user_id: Number(auth.user.id),
+      p_intent_id: intentId,
+      p_utr_number: rawUtr,
+      p_normalized_utr: normalizedUtr,
+      p_screenshot_path: uploadedPath,
+      p_transaction_id: txnId,
     });
+
+    if (error || !rpcRes?.ok) {
+      await deletePrivatePaymentScreenshot(uploadedPath);
+      return c.json(
+        {
+          success: false,
+          message: rpcRes?.message || error?.message || 'Unable to submit payment proof.',
+        },
+        Number(rpcRes?.status || (error ? 500 : 400)) as any
+      );
+    }
+
+    const signedUrl = await createSignedScreenshotUrl(uploadedPath, 3600);
+    const payment = serializeManualPayment(rpcRes.payment, { screenshotUrl: signedUrl });
+
+    return c.json(
+      {
+        success: true,
+        message: `Payment ${payment.transactionId} submitted for manual bank verification. Your balance will update once verified.`,
+        payment,
+      },
+      201
+    );
   });
 
   // ---------------- WITHDRAWALS ----------------
